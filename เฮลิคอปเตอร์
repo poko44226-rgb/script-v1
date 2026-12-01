@@ -1,0 +1,1638 @@
+local Players = game:GetService("Players")
+local RS      = game:GetService("RunService")
+local UIS     = game:GetService("UserInputService")
+local TS      = game:GetService("TweenService")
+local CAS     = game:GetService("ContextActionService")
+local CoreGui = game:GetService("CoreGui")
+
+local LP        = Players.LocalPlayer
+local OwnerName = LP.Name
+
+for _, key in ipairs({ "__MushashiStop", "__KA52Stop" }) do
+    if _G[key] then pcall(_G[key]) end
+end
+
+local running = true
+local conns = {}
+local function track(c) conns[#conns + 1] = c return c end
+
+local GUI_NAME = "KA52_Alligator_Veyton_NSI"
+
+pcall(function()
+    local old = CoreGui:FindFirstChild(GUI_NAME)
+    if old then old:Destroy() end
+    local pg = LP:FindFirstChild("PlayerGui")
+    local old2 = pg and pg:FindFirstChild(GUI_NAME)
+    if old2 then old2:Destroy() end
+end)
+
+-- ============================================================
+-- CONFIG
+-- ============================================================
+local GLOBAL_RAISE    = 0      -- naikin SEMUA cframe (stud). 0 = base P asli, 5 = naik 5 stud
+local HELI_YAW_OFFSET = 0      -- kalau moncong heli kebalik, ganti math.pi
+
+-- follow
+local FOLLOW_TIME   = 0.10
+local ROTATE_TIME   = 0.16
+local MAX_LEAD      = 12
+local LERP_SPEED    = 30.0
+local TELEPORT_SNAP = 35
+
+-- fly / pilot
+local FLY_MIN, FLY_MAX, FLY_STEP = 10, 250, 10
+local flySpeed       = 60
+local VERTICAL_RATIO = 0.7
+local LEAN_PITCH     = math.rad(11)
+local LEAN_ROLL      = math.rad(7)
+local LEAN_SMOOTH    = 4
+local TURN_SMOOTH    = 8
+local FLY_RESYNC     = 1500 -- jangan koreksi posisi tiap frame saat speed tinggi
+local FLY_ACCEL      = 9 -- smoothing perubahan arah dan kecepatan
+local CTRL_ACCEL     = 3.5
+
+-- rotor
+local ROTOR_IDLE      = 3
+local ROTOR_PER_SPEED = 0.1
+local ROTOR_MAX       = 18
+local TAIL_RATIO      = 1.6
+local TAIL_ID         = "WoodWall4"
+local TAIL_HUB_ID     = "ThinCylinder"
+local TAIL_AXIS       = Vector3.xAxis
+
+-- missile jab
+local BOMB_GRAVITY     = 140            -- jatuh lurus (tanpa target)
+local BOMB_SPEED       = 170            -- kecepatan terbang ke target (stud/detik)
+local BOMB_MIN_T       = 0.5
+local BOMB_MAX_T       = 4.0
+local BOMB_PITCH       = math.rad(80)
+local BOMB_NOSE_SIGN   = 1              -- kalau mis sile buntut duluan, ganti -1
+local BOMB_HOLD        = 1.4
+local BOMB_RETURN_T    = 2.4
+local BOMB_RETURN_LERP = 4.0
+local CUSHION_RANGE    = 12
+
+-- lift FloorCushion (dekat MilitarySpareRockets)
+local LIFT_MAX_HEIGHT   = 5000  -- teleport instan 5000 stud ke atas
+local LIFT_SPEED_UP     = 45
+local LIFT_SPEED_DOWN   = 70
+local LIFT_INCLUDE_SELF = true
+
+-- jaringan
+local BASE_TICK_RATE      = 1 / 25
+local NETWORK_TICK_RATE   = BASE_TICK_RATE
+local MAX_SENDS_PER_FRAME = 64
+local MAX_INFLIGHT        = 2
+local estimatedPing       = 0.03
+local MAX_CHOKE_TIMEOUT   = 0.15
+local POS_EPS             = 0.01
+local ROT_EPS             = 0.99999
+local REFRESH_TIME        = 1.5
+
+-- size / warna / texture
+local SCALE_MAX        = 2.5
+local SIZE_TOLERANCE   = 0.04
+local SIZE_RETRY_DELAY = 0.8
+local SIZE_MAX_TRIES   = 6
+local SIZE_BUDGET      = 3
+local COLOR_BUDGET     = 6
+local COLOR_TOLERANCE  = 0.02
+local TEXTURE_NAME     = "WoodFrameWhite"
+local TEXTURE_BUDGET   = 4
+local TEXTURE_SKIP     = { FenceTireSpikes = true }
+local COLOR_OVERRIDE   = { FenceTireSpikes = Color3.fromRGB(0, 0, 0) }
+
+-- ============================================================
+-- STATE
+-- ============================================================
+local petMode, noclip, IsInvisible, FlyActive, RotorOn = false, false, false, false, true
+local isMinimized, snapNextFrame = false, false
+local upHeld, downHeld = false, false
+local leanPitch, leanRoll = 0, 0
+local flyYaw, flyPos = 0, nil
+local flyVelocity = Vector3.zero
+local rotorAngle, rotorSpeed, tailAngle = 0, 0, 0
+
+local pilotMode, seatedAny, noSit = false, false, false
+local heliPos, ctlYaw, ctlVel = Vector3.zero, 0, Vector3.zero
+
+local lastPosition = Vector3.zero
+local velSm = Vector3.zero
+local anchorPos, anchorVel = nil, Vector3.zero
+local anchorYaw, anchorYawVel = 0, 0
+
+-- missile
+local bombState = "idle"               -- idle | drop | impact | return
+local bombT0, bombT1, bombT2 = 0, 0, 0
+local bombFallT, bombHeight, bombYaw, bombPitchA = 1, 0, 0, BOMB_PITCH
+local bombCentroid, bombLastTargetPos, bombFrozen = Vector3.zero, Vector3.zero, Vector3.zero
+local bombTarget = nil
+local bombStartCF = {}
+local bombTightOffset = {} -- offset rapat, dikunci bersama dalam satu formasi
+local BOMB_PAIR_SPACING = 3.2 -- jarak antara dua roket (stud)
+
+local function smoothDamp(current, target, vel, smoothTime, dt)
+    smoothTime = math.max(0.0001, smoothTime)
+    local omega = 2 / smoothTime
+    local x = omega * dt
+    local e = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x)
+    local change = current - target
+    local temp = (vel + change * omega) * dt
+    local newVel = (vel - temp * omega) * e
+    return target + (change + temp) * e, newVel
+end
+
+local function colorDiff(a, b)
+    return math.abs(a.R - b.R) + math.abs(a.G - b.G) + math.abs(a.B - b.B)
+end
+
+-- ============================================================
+-- DATA KA 52
+-- ============================================================
+local baseP = CFrame.new(126.32, 45.37, 411.36) * CFrame.Angles(0, 0.67, 0)   -- referensi, data udah relatif
+local propdata = {
+    { id = "PillarLarge", size = Vector3.new(5.7, 34.3, 5.7), cf = CFrame.new(-1.27, -6.87, 29.17) * CFrame.Angles(1.53, -0.2, 3.1), c = Color3.fromRGB(54, 55, 54) },
+    { id = "PillarLarge", size = Vector3.new(5.7, 34.3, 5.7), cf = CFrame.new(1.47, -4.87, 33.1) * CFrame.Angles(1.57, -0.03, 3.09), c = Color3.fromRGB(0, 0, 0) },
+    { id = "PillarLarge", size = Vector3.new(6.25, 37.62, 6.25), cf = CFrame.new(-4.32, -3.6, 29.39) * CFrame.Angles(1.54, -0.03, 3.1), c = Color3.fromRGB(54, 82, 58) },
+    { id = "PillarLarge", size = Vector3.new(6.25, 37.62, 6.25), cf = CFrame.new(2.36, -2.6, 80.09) * CFrame.Angles(-1.58, 0, 0.02), c = Color3.fromRGB(28, 58, 27) },
+    { id = "PillarLarge", size = Vector3.new(5.7, 34.3, 5.7), cf = CFrame.new(0.81, -4.15, 20.42) * CFrame.Angles(1.54, -0.03, 3.1), c = Color3.fromRGB(53, 53, 53) },
+    { id = "PillarLarge", size = Vector3.new(5.55, 33.43, 5.55), cf = CFrame.new(2.49, -2.44, 72.41) * CFrame.Angles(-1.48, 0, 0.02), c = Color3.fromRGB(55, 58, 57) },
+    { id = "PillarLarge", size = Vector3.new(6.25, 37.63, 6.25), cf = CFrame.new(-0.38, -3.41, 43.03) * CFrame.Angles(-0.18, -1.46, 1.42), c = Color3.fromRGB(51, 51, 51) },
+    { id = "PillarLarge", size = Vector3.new(6.25, 37.62, 6.25), cf = CFrame.new(3.21, -3.59, 43.11) * CFrame.Angles(3.1, -1.51, -1.58), c = Color3.fromRGB(51, 51, 51) },
+    { id = "PillarLarge", size = Vector3.new(5.7, 34.3, 5.7), cf = CFrame.new(4.18, -6.91, 28.57) * CFrame.Angles(1.55, 0.13, 3.1), c = Color3.fromRGB(53, 53, 53) },
+    { id = "PillarLarge", size = Vector3.new(6.25, 37.63, 6.25), cf = CFrame.new(6.6, -3.87, 29.29) * CFrame.Angles(1.54, -0.03, 3.1), c = Color3.fromRGB(54, 82, 58) },
+    { id = "Block2", size = Vector3.new(18.75, 6.38, 6.25), cf = CFrame.new(7.6, -1.33, 18.46) * CFrame.Angles(-1.63, 0.83, 1.62), c = Color3.fromRGB(51, 51, 51) },
+    { id = "Block2", size = Vector3.new(18.75, 6.37, 6.25), cf = CFrame.new(4.55, 1.26, 34.06) * CFrame.Angles(-1.34, 0.03, 1.6), c = Color3.fromRGB(51, 51, 51) },
+    { id = "FloorCushion", size = Vector3.new(5.02, 0.89, 4.74), cf = CFrame.new(-15.66, -3.14, 16.4) * CFrame.Angles(-3.14, -0.1, -3.14), c = Color3.fromRGB(55, 58, 57) },
+    { id = "GlassHalf", size = Vector3.new(7.94, 12.76, 0.53), cf = CFrame.new(-3.08, -2.22, -4.24) * CFrame.Angles(2.45, 1.54, -1.11), c = Color3.fromRGB(0, 0, 0) },
+    { id = "PillarSmall", size = Vector3.new(1.35, 20.27, 1.35), cf = CFrame.new(0.74, -5.08, 19.93) * CFrame.Angles(3.12, -0.05, -3.11), c = Color3.fromRGB(0, 0, 0) },
+    { id = "FloorCushion", size = Vector3.new(3.23, 0.57, 3.05), cf = CFrame.new(0, -1.89, 0.23) * CFrame.Angles(0, 0, 0), c = Color3.fromRGB(55, 58, 57) },
+    { id = "FenceTireSpikes", size = Vector3.new(62.5, 1.61, 4.5), cf = CFrame.new(1, 15.16, 19.43) * CFrame.Angles(-2.9, -1.44, 0.24), c = Color3.fromRGB(63, 61, 62) },
+    { id = "FloorCushion", size = Vector3.new(5.1, 0.9, 4.81), cf = CFrame.new(16.57, -4.29, 15.19) * CFrame.Angles(-3.14, -0.1, -3.14), c = Color3.fromRGB(55, 58, 57) },
+    { id = "FloorCorner2Half", size = Vector3.new(8.96, 1.34, 19.2), cf = CFrame.new(17.16, 0.11, 20.9) * CFrame.Angles(2.78, 1.52, 0.36), c = Color3.fromRGB(44, 47, 47) },
+    { id = "FenceTireSpikes", size = Vector3.new(62.5, 1.61, 4.5), cf = CFrame.new(1, 8.24, 19.43) * CFrame.Angles(0.04, 0.87, 3.09), c = Color3.fromRGB(63, 61, 62) },
+    { id = "Block2", size = Vector3.new(18.75, 6.38, 6.25), cf = CFrame.new(0.47, -0.34, 17.37) * CFrame.Angles(2.4, 1.53, -2.42), c = Color3.fromRGB(44, 67, 47) },
+    { id = "InvertedWedgeSmall", size = Vector3.new(4.86, 4.95, 4.86), cf = CFrame.new(-0.2, 1.36, -6.02) * CFrame.Angles(-0.85, -1.53, 2.32), c = Color3.fromRGB(54, 55, 54) },
+    { id = "WoodWall4", size = Vector3.new(1, 7.03, 0.4), cf = CFrame.new(-2.52, 8.2, 75.93) * CFrame.Angles(-2.07, 1.48, 3.09), c = Color3.fromRGB(55, 58, 57) },
+    { id = "Block3", size = Vector3.new(7.5, 1.3, 2.5), cf = CFrame.new(-0.35, 5.14, 7.12) * CFrame.Angles(-0.07, 0.08, -3.11), c = Color3.fromRGB(44, 47, 47) },
+    { id = "GlassHalf", size = Vector3.new(7.94, 12.76, 0.53), cf = CFrame.new(2.45, -2.03, -3.68) * CFrame.Angles(2.45, 1.54, -1.11), c = Color3.fromRGB(0, 0, 0) },
+    { id = "HalfWall", size = Vector3.new(5.96, 11.97, 0.8), cf = CFrame.new(-9.41, 4.89, 74.39) * CFrame.Angles(1.7, 0.01, -1.31), c = Color3.fromRGB(55, 58, 57) },
+    { id = "Block2", size = Vector3.new(18.75, 6.37, 6.25), cf = CFrame.new(-1.78, -1.12, 19.07) * CFrame.Angles(-1.63, 0.83, 1.62), c = Color3.fromRGB(51, 51, 51) },
+    { id = "HalfWall", size = Vector3.new(6.19, 12.42, 0.83), cf = CFrame.new(1.1, 4.38, 77.42) * CFrame.Angles(1.71, 0, -1.76), c = Color3.fromRGB(55, 58, 57) },
+    { id = "GlassHalf", size = Vector3.new(5.84, 9.38, 0.39), cf = CFrame.new(-0.35, 1.49, -4.68) * CFrame.Angles(1.36, -0.04, -0.04), c = Color3.fromRGB(0, 0, 0) },
+    { id = "Block2", size = Vector3.new(17.52, 5.96, 5.84), cf = CFrame.new(0.46, -1.08, 15.5) * CFrame.Angles(2.4, 1.53, -2.42), c = Color3.fromRGB(0, 0, 0) },
+    { id = "WedgeMedium", size = Vector3.new(5.73, 5.78, 5.73), cf = CFrame.new(-6.12, -4.8, -7.72) * CFrame.Angles(1.52, -0.02, 3.09), c = Color3.fromRGB(55, 58, 57) },
+    { id = "WedgeMedium", size = Vector3.new(5.73, 5.78, 5.73), cf = CFrame.new(5.19, -5.04, -8.22) * CFrame.Angles(-1.62, 0.02, 0.05), c = Color3.fromRGB(54, 55, 54) },
+    { id = "GlassHalf", size = Vector3.new(4.19, 6.74, 0.28), cf = CFrame.new(-0.18, 2.72, 0.26) * CFrame.Angles(1.36, -0.04, -0.04), c = Color3.fromRGB(0, 0, 0) },
+    { id = "FloorCornerHalf", size = Vector3.new(16.76, 1.17, 8.38), cf = CFrame.new(2.68, 7.63, 77.46) * CFrame.Angles(-2.91, -0.06, 1.55), c = Color3.fromRGB(55, 58, 57) },
+    { id = "ThinCylinder", size = Vector3.new(1.63, 4.98, 1.63), cf = CFrame.new(-2.49, 9.86, 78.71) * CFrame.Angles(-1.57, -0.01, -1.58), c = Color3.fromRGB(55, 58, 57) },
+    { id = "ThinCylinder", size = Vector3.new(1.25, 3.83, 1.25), cf = CFrame.new(-2.22, -13.41, 21.64) * CFrame.Angles(3.12, -0.02, 3.14), c = Color3.fromRGB(53, 53, 53) },
+    { id = "ThinCylinder", size = Vector3.new(1.25, 3.83, 1.25), cf = CFrame.new(3.93, -13.25, 21.66) * CFrame.Angles(3.12, -0.02, 3.14), c = Color3.fromRGB(53, 53, 53) },
+    { id = "ThinCylinder", size = Vector3.new(1.5, 4.57, 1.5), cf = CFrame.new(-0.02, -12.79, -3.72) * CFrame.Angles(-3.05, -0.02, 3.14), c = Color3.fromRGB(53, 53, 53) },
+    { id = "FlatCylinder", size = Vector3.new(3.51, 0.74, 3.51), cf = CFrame.new(0.36, -13.9, -3.97) * CFrame.Angles(1.53, -0.01, -1.55), c = Color3.fromRGB(53, 53, 53) },
+    { id = "FlatCylinder", size = Vector3.new(3.51, 0.74, 3.51), cf = CFrame.new(3.75, -14.68, 21.61) * CFrame.Angles(1.53, -0.01, -1.55), c = Color3.fromRGB(53, 53, 53) },
+    { id = "FlatCylinder", size = Vector3.new(3.51, 0.74, 3.51), cf = CFrame.new(-1.1, -13.9, -3.97) * CFrame.Angles(1.53, -0.01, -1.55), c = Color3.fromRGB(53, 53, 53) },
+    { id = "FlatCylinder", size = Vector3.new(3.51, 0.74, 3.51), cf = CFrame.new(-2.72, -14.6, 21.79) * CFrame.Angles(1.53, -0.01, -1.55), c = Color3.fromRGB(53, 53, 53) },
+    { id = "Block3", size = Vector3.new(12.12, 2.1, 4.04), cf = CFrame.new(25.93, -2.55, 22.51) * CFrame.Angles(-1.57, 0.02, -1.57), c = Color3.fromRGB(44, 47, 47) },
+    { id = "Block3", size = Vector3.new(12.12, 2.1, 4.04), cf = CFrame.new(-27.1, -1.59, 24) * CFrame.Angles(-1.57, 0.02, -1.57), c = Color3.fromRGB(44, 47, 47) },
+    { id = "FenceTireSpikes", size = Vector3.new(62.5, 1.61, 4.5), cf = CFrame.new(1, 15.2, 19.44) * CFrame.Angles(0, -0.13, 3.11), c = Color3.fromRGB(63, 61, 62) },
+    { id = "FloorCorner2Half", size = Vector3.new(8.96, 1.34, 19.2), cf = CFrame.new(-16.9, -0.34, 22.22) * CFrame.Angles(-0.83, -1.51, -0.84), c = Color3.fromRGB(44, 47, 47) },
+    { id = "FenceTireSpikes", size = Vector3.new(62.5, 1.61, 4.5), cf = CFrame.new(1, 8.3, 19.43) * CFrame.Angles(-0.02, -0.46, 3.11), c = Color3.fromRGB(63, 61, 62) },
+    { id = "MilitarySpareRockets", size = Vector3.new(22.89, 4.94, 9.94), cf = CFrame.new(-15.42, -4.46, 23.82) * CFrame.Angles(-3.12, 1.5, 3.12), c = Color3.fromRGB(0, 0, 0) },
+    { id = "MilitarySpareRockets", size = Vector3.new(22.89, 4.94, 9.94), cf = CFrame.new(17.59, -6.01, 21.6) * CFrame.Angles(-3.12, 1.5, 3.12), c = Color3.fromRGB(0, 0, 0) },
+}
+
+local TOTAL = #propdata
+
+-- ============================================================
+-- PRA-PROSES DATA
+-- ============================================================
+local ROTOR_DIR = {}
+local ROT_PIVOT, ROT_PIVOT_INV = nil, nil
+local LEAN_PIV, LEAN_PIV_INV = CFrame.new(), CFrame.new()
+local TAIL_SLOT, TAIL_PIVOT, TAIL_PIVOT_INV = {}, nil, nil
+local PILOT_SLOT = nil
+local ORDNANCE, ORD_SET, LIFT_SLOT = {}, {}, {}
+
+do
+    for _, d in ipairs(propdata) do
+        local o = COLOR_OVERRIDE[d.id]
+        if o then d.c = o end
+    end
+    -- naikin semua cframe
+    if GLOBAL_RAISE ~= 0 then
+        local shift = CFrame.new(0, GLOBAL_RAISE, 0)
+        for _, d in ipairs(propdata) do d.cf = shift * d.cf end
+    end
+
+    -- rotor utama = FenceTireSpikes
+    local slots, ax, az, minY, maxY = {}, 0, 0, math.huge, -math.huge
+    for i, d in ipairs(propdata) do
+        if d.id == "FenceTireSpikes" then
+            slots[#slots + 1] = i
+            ax += d.cf.X
+            az += d.cf.Z
+            minY = math.min(minY, d.cf.Y)
+            maxY = math.max(maxY, d.cf.Y)
+        end
+    end
+    if #slots > 0 then
+        ax /= #slots
+        az /= #slots
+        local midY = (minY + maxY) / 2
+        for _, i in ipairs(slots) do
+            ROTOR_DIR[i] = (propdata[i].cf.Y > midY) and 1 or -1
+        end
+        ROT_PIVOT = CFrame.new(ax, 0, az)
+        ROT_PIVOT_INV = ROT_PIVOT:Inverse()
+        LEAN_PIV = CFrame.new(ax, midY, az)
+        LEAN_PIV_INV = LEAN_PIV:Inverse()
+    else
+        warn("[KA52] FenceTireSpikes ga ketemu, rotor ga muter")
+    end
+
+    -- rotor ekor
+    local hubSlot
+    for i, d in ipairs(propdata) do
+        if d.id == TAIL_ID then TAIL_SLOT[i] = true end
+        if d.id == TAIL_HUB_ID and not hubSlot then hubSlot = i end
+    end
+    if hubSlot and next(TAIL_SLOT) then
+        TAIL_PIVOT = CFrame.new(propdata[hubSlot].cf.Position)
+        TAIL_PIVOT_INV = TAIL_PIVOT:Inverse()
+    else
+        warn("[KA52] rotor ekor ga ketemu di propdata")
+    end
+
+    -- kursi pilot = FloorCushion paling dekat pusat
+    local bestD = math.huge
+    for i, d in ipairs(propdata) do
+        if d.id == "FloorCushion" then
+            local dist = Vector2.new(d.cf.X, d.cf.Z).Magnitude
+            if dist < bestD then bestD, PILOT_SLOT = dist, i end
+        end
+    end
+    if not PILOT_SLOT then warn("[KA52] FloorCushion ga ada, mode pilot ga aktif") end
+
+    -- missile: MilitarySpareRockets + FloorCushion di atasnya
+    for i, d in ipairs(propdata) do
+        if d.id == "MilitarySpareRockets" then
+            if not ORD_SET[i] then ORD_SET[i] = true ORDNANCE[#ORDNANCE + 1] = i end
+            local bestJ, bestJd = nil, CUSHION_RANGE
+            for j, c in ipairs(propdata) do
+                if c.id == "FloorCushion" and j ~= PILOT_SLOT then
+                    local dd = (Vector3.new(c.cf.X, 0, c.cf.Z) - Vector3.new(d.cf.X, 0, d.cf.Z)).Magnitude
+                    if dd < bestJd then bestJ, bestJd = j, dd end
+                end
+            end
+            if bestJ then
+                LIFT_SLOT[bestJ] = true
+                if not ORD_SET[bestJ] then ORD_SET[bestJ] = true ORDNANCE[#ORDNANCE + 1] = bestJ end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- PROPS
+-- ============================================================
+local folder = nil
+local warnedFolder, warnedNoProp = false, false
+local PROP_CACHE      = {}
+local SLOT_OF         = setmetatable({}, { __mode = "k" })
+local CURRENT_CFRAMES = {}
+local LAST_SEND_TIME  = {}
+local LAST_SENT_CF    = {}
+local REMOTE_CACHE    = {}
+local WANT_SIZE       = {}
+local WANT_COLOR      = {}
+local SIZE_ST         = {}
+local COLOR_SENT      = {}
+local COLOR_BUSY      = {}
+local TEX_SENT        = {}
+local TEX_BUSY        = {}
+local INFLIGHT        = {}
+local LIFT, LIFT_OFFSET = {}, {}
+local OCCUPIED, PILOT_BY_ME = {}, false
+
+local function GetFolder()
+    if folder and folder.Parent then return folder end
+    local wc = workspace:FindFirstChild("WorkspaceCom")
+    folder = wc and wc:FindFirstChild("001_TrafficCones")
+    return folder
+end
+
+local function propInfo(prop)
+    local id = prop:GetAttribute("ID") or prop:GetAttribute("id")
+    local size = (prop:IsA("BasePart") and prop.Size)
+        or (prop:IsA("Model") and prop:GetExtentsSize()) or nil
+    return id, size
+end
+
+local function releaseSlot(slot)
+    PROP_CACHE[slot], CURRENT_CFRAMES[slot], LAST_SEND_TIME[slot] = nil, nil, nil
+    LAST_SENT_CF[slot], REMOTE_CACHE[slot] = nil, nil
+    WANT_SIZE[slot], WANT_COLOR[slot], SIZE_ST[slot] = nil, nil, nil
+    COLOR_SENT[slot], COLOR_BUSY[slot] = nil, nil
+    TEX_SENT[slot], TEX_BUSY[slot] = nil, nil
+    INFLIGHT[slot] = nil
+end
+
+local function UpdateProps()
+    local f = GetFolder()
+    if not f then
+        if not warnedFolder then
+            warnedFolder = true
+            warn("[KA52] folder Workspace.WorkspaceCom.001_TrafficCones ga ketemu")
+        end
+        return
+    end
+    local exactName = "Prop" .. OwnerName
+
+    for slot = 1, TOTAL do
+        local p = PROP_CACHE[slot]
+        if p and not p.Parent then
+            SLOT_OF[p] = nil
+            releaseSlot(slot)
+        end
+    end
+
+    local exactAll, fresh, loose = 0, {}, {}
+    for _, v in ipairs(f:GetChildren()) do
+        if v.Name == exactName then
+            exactAll += 1
+            if not SLOT_OF[v] then fresh[#fresh + 1] = v end
+        elseif not SLOT_OF[v] and v.Name:find(OwnerName, 1, true) then
+            loose[#loose + 1] = v
+        end
+    end
+    if exactAll == 0 then fresh = loose end
+    if #fresh == 0 then return end
+
+    for pass = 1, 2 do
+        for _, prop in ipairs(fresh) do
+            if not SLOT_OF[prop] then
+                local id, size = propInfo(prop)
+                if id then
+                    for slot = 1, TOTAL do
+                        local d = propdata[slot]
+                        if not PROP_CACHE[slot] and d.id == id
+                            and (pass == 2 or (size and (size - d.size).Magnitude < 0.1)) then
+                            PROP_CACHE[slot] = prop
+                            SLOT_OF[prop] = slot
+                            LAST_SEND_TIME[slot] = os.clock() - BASE_TICK_RATE
+                            WANT_SIZE[slot]  = d.size
+                            WANT_COLOR[slot] = d.c
+                            SIZE_ST[slot] = { scale = 1, tries = 0, at = 0, warned = false }
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- DETEKSI DUDUK
+-- ============================================================
+local function slotOfSeatPart(seat)
+    if not seat then return nil end
+    local f = GetFolder()
+    if not f then return nil end
+    local p = seat
+    while p and p.Parent and p.Parent ~= f do p = p.Parent end
+    if p and p.Parent == f then return SLOT_OF[p] end
+    return nil
+end
+
+local function propOccupant(slot)
+    local prop = PROP_CACHE[slot]
+    if not prop or not prop.Parent then return nil end
+    if prop:IsA("Seat") and prop.Occupant then return prop.Occupant end
+    for _, d in ipairs(prop:GetDescendants()) do
+        if d:IsA("Seat") and d.Occupant then return d.Occupant end
+    end
+    return nil
+end
+
+local lastOccScan = 0
+local function scanSeats(t, myHum)
+    if t - lastOccScan < 0.1 then return end
+    lastOccScan = t
+    table.clear(OCCUPIED)
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LP or LIFT_INCLUDE_SELF then
+            local ch = pl.Character
+            local h = ch and ch:FindFirstChildOfClass("Humanoid")
+            if h and h.SeatPart then
+                local s = slotOfSeatPart(h.SeatPart)
+                if s then OCCUPIED[s] = true end
+            end
+        end
+    end
+    for slot in pairs(LIFT_SLOT) do
+        if PROP_CACHE[slot] and not OCCUPIED[slot] then
+            local occ = propOccupant(slot)
+            if occ and (LIFT_INCLUDE_SELF or occ.Parent ~= LP.Character) then OCCUPIED[slot] = true end
+        end
+    end
+    PILOT_BY_ME = false
+    if PILOT_SLOT and PROP_CACHE[PILOT_SLOT] and myHum then
+        PILOT_BY_ME = propOccupant(PILOT_SLOT) == myHum
+    end
+end
+
+-- ============================================================
+-- INPUT
+-- ============================================================
+local ControlsObj = nil
+task.spawn(function()
+    pcall(function()
+        local ps = LP:WaitForChild("PlayerScripts", 5)
+        local pm = ps and ps:WaitForChild("PlayerModule", 5)
+        if pm then ControlsObj = require(pm):GetControls() end
+    end)
+end)
+
+local function getMoveDir(h)
+    local md = h and h.MoveDirection or Vector3.zero
+    md = Vector3.new(md.X, 0, md.Z)
+    if md.Magnitude > 0.05 then return md end
+    local cam = workspace.CurrentCamera
+    if ControlsObj and cam then
+        local ok, mv = pcall(function() return ControlsObj:GetMoveVector() end)
+        if ok and mv and (mv.X ~= 0 or mv.Z ~= 0) then
+            local cf = cam.CFrame
+            local look = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+            local right = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+            if look.Magnitude > 1e-3 and right.Magnitude > 1e-3 then
+                local d = right.Unit * mv.X + look.Unit * -mv.Z
+                if d.Magnitude > 1 then d = d.Unit end
+                return d
+            end
+        end
+    end
+    return md
+end
+
+local function readVertical()
+    local up = 0
+    if upHeld then up += 1 end
+    if downHeld then up -= 1 end
+    if not UIS:GetFocusedTextBox() then
+        if UIS:IsKeyDown(Enum.KeyCode.Space) or UIS:IsKeyDown(Enum.KeyCode.E) then up += 1 end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.Q) then up -= 1 end
+    end
+    return math.clamp(up, -1, 1)
+end
+
+pcall(function()
+    CAS:BindActionAtPriority("KA52_NoJump", function()
+        if pilotMode then return Enum.ContextActionResult.Sink end
+        return Enum.ContextActionResult.Pass
+    end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.Space)
+end)
+
+-- ============================================================
+-- SIZE (closed-loop SetCurrentScale)
+-- ============================================================
+local lastSizeTick = 0
+local function processSizes(now)
+    if now - lastSizeTick < 0.2 then return end
+    lastSizeTick = now
+    local budget = SIZE_BUDGET
+    for slot = 1, TOTAL do
+        if budget <= 0 then break end
+        local prop, want, st = PROP_CACHE[slot], WANT_SIZE[slot], SIZE_ST[slot]
+        if prop and prop.Parent and want and st and st.tries < SIZE_MAX_TRIES then
+            local _, cur = propInfo(prop)
+            if cur and cur.Magnitude > 1e-3 then
+                local off = math.max(
+                    math.abs(cur.X - want.X) / math.max(want.X, 0.01),
+                    math.abs(cur.Y - want.Y) / math.max(want.Y, 0.01),
+                    math.abs(cur.Z - want.Z) / math.max(want.Z, 0.01))
+                if off < SIZE_TOLERANCE then
+                    st.tries = 0
+                elseif now - st.at > SIZE_RETRY_DELAY then
+                    local rem = prop:FindFirstChild("SetCurrentScale") or prop:FindFirstChild("SetCurrentSize")
+                    if rem and rem:IsA("RemoteFunction") then
+                        local newScale = math.clamp(st.scale * (want.Magnitude / cur.Magnitude), 0.05, SCALE_MAX)
+                        if math.abs(newScale - st.scale) < 0.002 then
+                            st.tries = SIZE_MAX_TRIES
+                            if not st.warned then
+                                st.warned = true
+                                warn("[KA52] slot " .. slot .. " mentok batas scale " .. SCALE_MAX)
+                            end
+                        else
+                            st.scale = newScale
+                            st.at = now
+                            st.tries += 1
+                            budget -= 1
+                            task.spawn(function() pcall(rem.InvokeServer, rem, newScale) end)
+                        end
+                    elseif not st.warned then
+                        st.warned = true
+                        warn("[KA52] remote scale ga ketemu di slot " .. slot)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- WARNA
+-- ============================================================
+local lastColorTick = 0
+local function processColors(now)
+    if now - lastColorTick < 0.2 then return end
+    lastColorTick = now
+    local budget = COLOR_BUDGET
+    for slot = 1, TOTAL do
+        if budget <= 0 then break end
+        local prop = PROP_CACHE[slot]
+        if prop and prop.Parent then
+            local want = WANT_COLOR[slot] or propdata[slot].c
+            local sent = COLOR_SENT[slot]
+            if (not sent or colorDiff(sent, want) > COLOR_TOLERANCE) and not COLOR_BUSY[slot] then
+                local rem = prop:FindFirstChild("ChangePropColor")
+                if rem and rem:IsA("RemoteFunction") then
+                    COLOR_BUSY[slot] = true
+                    budget -= 1
+                    task.spawn(function()
+                        local ok = pcall(rem.InvokeServer, rem, want)
+                        COLOR_BUSY[slot] = nil
+                        if ok then COLOR_SENT[slot] = want end
+                    end)
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- TEXTURE
+-- ============================================================
+local lastTexTick = 0
+local function processTextures(now)
+    if now - lastTexTick < 0.25 then return end
+    lastTexTick = now
+    local budget = TEXTURE_BUDGET
+    for slot = 1, TOTAL do
+        if budget <= 0 then break end
+        local prop = PROP_CACHE[slot]
+        if prop and prop.Parent and not TEXTURE_SKIP[propdata[slot].id]
+            and TEX_SENT[slot] ~= TEXTURE_NAME and not TEX_BUSY[slot] then
+            local rem = prop:FindFirstChild("ApplyTexture")
+            if rem and rem:IsA("RemoteFunction") then
+                TEX_BUSY[slot] = true
+                budget -= 1
+                task.spawn(function()
+                    local ok = pcall(rem.InvokeServer, rem, TEXTURE_NAME)
+                    TEX_BUSY[slot] = nil
+                    if ok then TEX_SENT[slot] = TEXTURE_NAME end
+                end)
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- MISSILE JAB (tanpa efek visual)
+-- ============================================================
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function groundYBelow(pos)
+    local excl = {}
+    if LP.Character then excl[#excl + 1] = LP.Character end
+    local f = GetFolder()
+    if f then excl[#excl + 1] = f end
+    rayParams.FilterDescendantsInstances = excl
+    local res = workspace:Raycast(pos, Vector3.new(0, -3000, 0), rayParams)
+    return res and res.Position.Y or (pos.Y - 150)
+end
+
+local function findTargetPlayer(text)
+    local q = string.lower((text or ""):match("^%s*(.-)%s*$"))
+    if q == "" then return nil, "" end
+    local exact, prefix, partial
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LP then
+            local n, dn = pl.Name:lower(), pl.DisplayName:lower()
+            if n == q or dn == q then exact = pl break end
+            if not prefix and (n:sub(1, #q) == q or dn:sub(1, #q) == q) then prefix = pl end
+            if not partial and (n:find(q, 1, true) or dn:find(q, 1, true)) then partial = pl end
+        end
+    end
+    return exact or prefix or partial, q
+end
+
+-- offset missile dari titik awal. Ada target = terbang lurus langsung ke player (posisi player di-update terus)
+local function bombOffset(p)
+    local tp = bombTarget
+    if tp and tp.Parent then
+        local r = tp.Character and tp.Character:FindFirstChild("HumanoidRootPart")
+        if r then bombLastTargetPos = r.Position end
+    end
+    if bombTarget then
+        local e = 0.4 * p + 0.6 * p * p
+        return (bombLastTargetPos - bombCentroid) * e
+    end
+    return Vector3.new(0, -bombHeight * p * p, 0)
+end
+
+local function bombPose(slot, t)
+    local s = bombStartCF[slot]
+    if not s then return nil end
+    local el = t - bombT0
+    local p = math.clamp(el / bombFallT, 0, 1)
+    local off = (bombState == "impact") and bombFrozen or bombOffset(p)
+    local r = math.clamp(el / (bombTarget and 0.25 or 0.6), 0, 1)
+    r = r * r * (3 - 2 * r)
+    local yawCF = CFrame.Angles(0, bombYaw, 0)
+    local rel = yawCF:Inverse() * s.Rotation
+    local rot = yawCF * CFrame.Angles(-BOMB_NOSE_SIGN * bombPitchA * r, 0, 0) * rel
+    -- Semua missile bergerak sebagai satu grup, bukan menyebar mengikuti posisi awal sayap.
+    local tight = bombTightOffset[slot] or Vector3.zero
+    local groupRot = CFrame.Angles(0, bombYaw, 0)
+    return CFrame.new(bombCentroid + off + groupRot:VectorToWorldSpace(tight)) * rot
+end
+
+local function updateBomb(t)
+    if bombState == "drop" then
+        if (t - bombT0) >= bombFallT then
+            bombFrozen = bombOffset(1)
+            bombState = "impact"
+            bombT1 = t
+        end
+    elseif bombState == "impact" then
+        if t - bombT1 >= BOMB_HOLD then
+            bombState = "return"
+            bombT2 = t
+        end
+    elseif bombState == "return" then
+        if t - bombT2 >= BOMB_RETURN_T then bombState = "idle" end
+    end
+end
+
+-- ============================================================
+-- GUI (hijau tua + merah, tanpa tulisan keterangan)
+-- ============================================================
+local FONT = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+local ACCENT = Color3.fromRGB(255, 70, 70)
+local DARK   = Color3.fromRGB(10, 52, 26)
+local ON_BG  = Color3.fromRGB(150, 20, 20)
+local EDGE   = Color3.fromRGB(170, 25, 25)
+local BG     = Color3.fromRGB(4, 24, 12)
+local HEAD   = Color3.fromRGB(8, 44, 22)
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = GUI_NAME
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+if not pcall(function() ScreenGui.Parent = CoreGui end) then
+    ScreenGui.Parent = LP:WaitForChild("PlayerGui")
+end
+
+local OPEN_HEIGHT, CLOSED_HEIGHT, FRAME_WIDTH = 366, 30, 230
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.AnchorPoint = Vector2.new(0.5, 0)
+Main.BackgroundColor3 = BG
+Main.BorderSizePixel = 0
+Main.Position = UDim2.new(0.5, 0, 0.5, -140)
+Main.Size = UDim2.new(0, FRAME_WIDTH, 0, OPEN_HEIGHT)
+Main.ClipsDescendants = true
+Main.Parent = ScreenGui
+
+local Header = Instance.new("Frame")
+Header.BackgroundColor3 = HEAD
+Header.BorderSizePixel = 0
+Header.Size = UDim2.new(1, 0, 0, 30)
+Header.Parent = Main
+
+local Title = Instance.new("TextLabel")
+Title.BackgroundTransparency = 1
+Title.Position = UDim2.new(0, 8, 0, 0)
+Title.Size = UDim2.new(1, -40, 1, 0)
+Title.Text = "KA 52 Alligator Helicopters Veyton_NSI"
+Title.TextColor3 = ACCENT
+Title.TextSize = 13
+Title.FontFace = FONT
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Header
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.BackgroundColor3 = BG
+MinBtn.BorderColor3 = EDGE
+MinBtn.Position = UDim2.new(1, -26, 0, 4)
+MinBtn.Size = UDim2.new(0, 22, 0, 22)
+MinBtn.Text = "▲"
+MinBtn.TextColor3 = Color3.new(1, 1, 1)
+MinBtn.TextSize = 12
+MinBtn.FontFace = FONT
+MinBtn.Parent = Header
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 4)
+
+local Container = Instance.new("Frame")
+Container.BackgroundTransparency = 1
+Container.Position = UDim2.new(0, 0, 0, 30)
+Container.Size = UDim2.new(1, 0, 1, -30)
+Container.ClipsDescendants = true
+Container.Parent = Main
+
+local Panel = Instance.new("Frame")
+Panel.BackgroundTransparency = 1
+Panel.Position = UDim2.new(0, 2, 0, 5)
+Panel.Size = UDim2.new(1, -4, 1, -5)
+Panel.Parent = Container
+
+local function makeBtn(name, text, px, py, sx, sy)
+    local b = Instance.new("TextButton")
+    b.Name = name
+    b.BackgroundColor3 = DARK
+    b.BorderColor3 = EDGE
+    b.Position = UDim2.new(px, 0, 0, py)
+    b.Size = UDim2.new(sx, 0, 0, sy)
+    b.Text = text
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.TextSize = 11
+    b.FontFace = FONT
+    b.Parent = Panel
+    return b
+end
+
+local SummonBtn    = makeBtn("SummonBtn",    "SUMMON KA 52",  0,    0,   1,    25)
+local NoclipBtn    = makeBtn("NoclipBtn",    "Noclip: OFF",   0,    32,  0.49, 25)
+local FlyBtn       = makeBtn("FlyBtn",       "Fly: OFF",      0.51, 32,  0.49, 25)
+local InvisibleBtn = makeBtn("InvisibleBtn", "Invisible: OFF",0,    64,  0.49, 25)
+local RotorBtn     = makeBtn("RotorBtn",     "Rotor: ON",     0.51, 64,  0.49, 25)
+RotorBtn.BackgroundColor3 = ON_BG
+
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.BackgroundTransparency = 1
+SpeedLabel.Position = UDim2.new(0, 0, 0, 96)
+SpeedLabel.Size = UDim2.new(1, 0, 0, 16)
+SpeedLabel.Text = "SPEED"
+SpeedLabel.TextColor3 = ACCENT
+SpeedLabel.TextSize = 11
+SpeedLabel.FontFace = FONT
+SpeedLabel.Parent = Panel
+
+local SpeedMinus = makeBtn("SpeedMinus", "-", 0,    114, 0.24, 25)
+local SpeedPlus  = makeBtn("SpeedPlus",  "+", 0.76, 114, 0.24, 25)
+SpeedMinus.TextSize, SpeedPlus.TextSize = 16, 16
+
+local SpeedBox = Instance.new("TextBox")
+SpeedBox.Name = "SpeedBox"
+SpeedBox.BackgroundColor3 = DARK
+SpeedBox.BorderColor3 = EDGE
+SpeedBox.Position = UDim2.new(0.26, 0, 0, 114)
+SpeedBox.Size = UDim2.new(0.48, 0, 0, 25)
+SpeedBox.ClearTextOnFocus = false
+SpeedBox.Text = tostring(flySpeed)
+SpeedBox.TextColor3 = Color3.new(1, 1, 1)
+SpeedBox.TextSize = 13
+SpeedBox.FontFace = FONT
+SpeedBox.Parent = Panel
+
+local UpBtn   = makeBtn("UpBtn",   "UP",   0,    146, 0.49, 25)
+local DownBtn = makeBtn("DownBtn", "DOWN", 0.51, 146, 0.49, 25)
+
+local TargetBox = Instance.new("TextBox")
+TargetBox.Name = "TargetBox"
+TargetBox.BackgroundColor3 = DARK
+TargetBox.BorderColor3 = EDGE
+TargetBox.Position = UDim2.new(0, 0, 0, 178)
+TargetBox.Size = UDim2.new(1, 0, 0, 25)
+TargetBox.ClearTextOnFocus = false
+TargetBox.PlaceholderText = "TARGET"
+TargetBox.PlaceholderColor3 = Color3.fromRGB(150, 90, 90)
+TargetBox.Text = ""
+TargetBox.TextColor3 = Color3.new(1, 1, 1)
+TargetBox.TextSize = 12
+TargetBox.FontFace = FONT
+TargetBox.Parent = Panel
+
+local BombBtn = makeBtn("BombBtn", "MISSILE JAB", 0, 210, 1, 25)
+BombBtn.TextColor3 = ACCENT
+
+local function setState(btn, label, on)
+    btn.Text = label .. ": " .. (on and "ON" or "OFF")
+    btn.BackgroundColor3 = on and ON_BG or DARK
+end
+
+local dragging, dragStart, startPos = false, nil, nil
+track(Header.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragging, dragStart, startPos = true, i.Position, Main.Position
+    end
+end))
+track(UIS.InputChanged:Connect(function(i)
+    if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - dragStart
+        Main.Position = UDim2.new(startPos.X.Scale, math.floor(startPos.X.Offset + d.X),
+            startPos.Y.Scale, math.floor(startPos.Y.Offset + d.Y))
+    end
+end))
+track(UIS.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end))
+track(MinBtn.MouseButton1Click:Connect(function()
+    isMinimized = not isMinimized
+    MinBtn.Text = isMinimized and "▼" or "▲"
+    local info = TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+    if isMinimized then
+        Container.Visible = false
+        TS:Create(Main, info, { Size = UDim2.new(0, FRAME_WIDTH, 0, CLOSED_HEIGHT) }):Play()
+    else
+        TS:Create(Main, info, { Size = UDim2.new(0, FRAME_WIDTH, 0, OPEN_HEIGHT) }):Play()
+        task.delay(0.05, function() Container.Visible = true end)
+    end
+end))
+
+-- ============================================================
+-- BOMB (หยิบ / ถือ / วางใต้เท้า / จุดระเบิด)  -- ย้ายมาจากสคริปต์ระเบิด
+-- ============================================================
+do
+    local BombReload = makeBtn("BombReload", "หยิบระเบิด",        0,    242, 0.49, 25)
+    local BombEquip  = makeBtn("BombEquip",  "ถือทั้งหมด",        0.51, 242, 0.49, 25)
+    local BombPlace  = makeBtn("BombPlace",  "วางทั้งหมด",        0,    274, 0.49, 25)
+    local BombBoom   = makeBtn("BombBoom",   "จุดระเบิดทั้งหมด",  0.51, 274, 0.49, 25)
+    BombReload.TextColor3, BombEquip.TextColor3 = ACCENT, ACCENT
+    BombPlace.TextColor3,  BombBoom.TextColor3  = ACCENT, ACCENT
+
+    local BombCount = Instance.new("TextLabel")
+    BombCount.BackgroundTransparency = 1
+    BombCount.Position = UDim2.new(0, 0, 0, 306)
+    BombCount.Size = UDim2.new(1, 0, 0, 18)
+    BombCount.Text = "จำนวนระเบิดในเป๋า: 0"
+    BombCount.TextColor3 = Color3.new(1, 1, 1)
+    BombCount.TextSize = 12
+    BombCount.FontFace = FONT
+    BombCount.Parent = Panel
+
+    local isReloading = false
+    local originalPos = nil
+
+    local function collectBombs()
+        local list = {}
+        local bp = LP:FindFirstChild("Backpack")
+        if bp then for _, v in ipairs(bp:GetChildren()) do if v.Name == "Bomb" then list[#list + 1] = v end end end
+        local char = LP.Character
+        if char then for _, v in ipairs(char:GetChildren()) do if v.Name == "Bomb" then list[#list + 1] = v end end end
+        return list
+    end
+
+    -- หยิบระเบิดเรื่อยๆ จนกดหยุด (วาร์ปไปจุดหยิบ แล้ววาร์ปกลับตอนหยุด)
+    track(BombReload.MouseButton1Click:Connect(function()
+        local char = LP.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+
+        local ok, detector = pcall(function()
+            return workspace.WorkspaceCom["001_CriminalWeapons"].GiveTools.Bomb.ClickDetector
+        end)
+        if not ok or not detector then
+            BombReload.Text = "NOT FOUND BOMB!"
+            task.wait(1)
+            BombReload.Text = "หยิบระเบิด"
+            isReloading = false
+            return
+        end
+
+        isReloading = not isReloading
+        if isReloading then
+            BombReload.Text = "หยุดและกลับ"
+            BombReload.BackgroundColor3 = ON_BG
+            if root then
+                originalPos = root.CFrame
+                root.CFrame = detector.Parent.CFrame
+                if FlyActive then flyPos = root.Position end -- กันโหมดบินดึงกลับ
+            end
+            task.spawn(function()
+                while isReloading and running do
+                    pcall(function() fireclickdetector(detector) end)
+                    task.wait(0.05)
+                end
+            end)
+        else
+            BombReload.Text = "หยิบระเบิด"
+            BombReload.BackgroundColor3 = DARK
+            if root and originalPos then
+                root.CFrame = originalPos
+                originalPos = nil
+                if FlyActive then flyPos = root.Position end
+            end
+        end
+    end))
+
+    -- ถือระเบิดทั้งหมด
+    track(BombEquip.MouseButton1Click:Connect(function()
+        local char = LP.Character
+        if not char then return end
+        for _, v in ipairs(collectBombs()) do
+            if v.Parent ~= char then v.Parent = char end
+        end
+    end))
+
+    -- วางทั้งหมดใต้เท้า (หลอก Mouse.Hit เฉพาะตอนวาง แล้วถอด hook ทันที)
+    local mouse = LP:GetMouse()
+    local placing = false
+    track(BombPlace.MouseButton1Click:Connect(function()
+        if placing then return end
+        local char = LP.Character
+        if not char then return end
+        local bombs = collectBombs()
+        if #bombs == 0 then return end
+        placing = true
+
+        local oldIndex
+        local hooked = false
+        if type(hookmetamethod) == "function" and type(checkcaller) == "function" then
+            hooked = pcall(function()
+                oldIndex = hookmetamethod(game, "__index", function(self, key)
+                    if self == mouse and not checkcaller() then
+                        local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+                        if root then
+                            if key == "Hit" then
+                                return CFrame.new(root.Position - Vector3.new(0, 3, 0))
+                            elseif key == "Target" then
+                                return workspace.Terrain
+                            end
+                        end
+                    end
+                    return oldIndex(self, key)
+                end)
+            end)
+        end
+
+        -- วางซ้ำจนกว่าจะหมด (สูงสุด 6 รอบ) เผื่อลูกที่ค้างอยู่ในตัว/เป๋า
+        for _ = 1, 6 do
+            for _, bomb in ipairs(bombs) do
+                pcall(function()
+                    bomb.Parent = char
+                    bomb:Activate()
+                end)
+            end
+            task.wait(0.4)
+            bombs = collectBombs()
+            if #bombs == 0 then break end
+        end
+
+        if hooked and oldIndex then
+            pcall(function() hookmetamethod(game, "__index", oldIndex) end)
+        end
+        placing = false
+    end))
+
+    -- จุดชนวนระเบิดทั้งหมด
+    track(BombBoom.MouseButton1Click:Connect(function()
+        pcall(function()
+            game:GetService("ReplicatedStorage"):WaitForChild("RE"):WaitForChild("1Blo1wBomb1sServe1r"):FireServer("Bomb" .. OwnerName)
+        end)
+    end))
+
+    -- ตัวนับระเบิด
+    task.spawn(function()
+        while running do
+            task.wait(0.5)
+            if not isMinimized then
+                BombCount.Text = "จำนวนระเบิดในเป๋า: " .. #collectBombs()
+            end
+        end
+    end)
+end
+
+-- ============================================================
+-- FUNGSI
+-- ============================================================
+local VisibleParts, noclipParts = {}, {}
+local lastNoclipRefresh = 0
+
+local function SetupCharacter()
+    local char = LP.Character
+    if not char then return end
+    table.clear(VisibleParts)
+    for _, d in ipairs(char:GetDescendants()) do
+        if (d:IsA("BasePart") or d:IsA("Decal")) and d.Name ~= "HumanoidRootPart" then
+            VisibleParts[d] = d.Transparency
+        end
+    end
+    lastNoclipRefresh = 0
+end
+
+local function SetInvisible(on)
+    if on == IsInvisible then return end
+    IsInvisible = on
+    setState(InvisibleBtn, "Invisible", on)
+    if on then SetupCharacter() end
+    for part, orig in pairs(VisibleParts) do
+        if part and part.Parent then
+            pcall(function() part.Transparency = on and 1 or orig end)
+        end
+    end
+end
+
+local function restoreNaturalCollision(char)
+    if not char then return end
+    for _, v in ipairs(char:GetDescendants()) do
+        if v:IsA("BasePart") then
+            local n = v.Name:lower()
+            local solid = (n:find("torso") or n:find("root") or n:find("leg") or n:find("head")) ~= nil
+            v.CanCollide = solid and not noclip
+        end
+    end
+end
+
+local function SetNoclip(on)
+    noclip = on
+    setState(NoclipBtn, "Noclip", on)
+    restoreNaturalCollision(LP.Character)
+    lastNoclipRefresh = 0
+end
+
+local function setSpeed(n)
+    n = tonumber(n) or flySpeed
+    flySpeed = math.clamp(math.floor(n + 0.5), FLY_MIN, FLY_MAX)
+    SpeedBox.Text = tostring(flySpeed)
+end
+
+local function SetFly(on)
+    if on == FlyActive then return end
+    if on and seatedAny then
+        warn("[KA52] lagi duduk, Fly ga dinyalain")
+        return
+    end
+    FlyActive = on
+    setState(FlyBtn, "Fly", on)
+    local char = LP.Character
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local animate = char and char:FindFirstChild("Animate")
+    if on then
+        if hum then
+            hum.PlatformStand = true
+            local animator = hum:FindFirstChildOfClass("Animator")
+            if animator then
+                for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do pcall(function() tr:Stop(0.1) end) end
+            end
+        end
+        if animate then animate.Disabled = true end
+        if root then
+            flyPos = root.Position
+            flyVelocity = Vector3.zero
+            local lk = root.CFrame.LookVector
+            if lk.X * lk.X + lk.Z * lk.Z > 1e-4 then
+                flyYaw = math.atan2(-lk.X, -lk.Z)
+            end
+        end
+    else
+        upHeld, downHeld = false, false
+        flyPos = nil
+        flyVelocity = Vector3.zero
+        if animate then animate.Disabled = false end
+        if root then
+            root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, flyYaw, 0)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end
+        if hum then
+            hum.PlatformStand = false
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+    end
+end
+
+local function SetRotor(on)
+    RotorOn = on
+    setState(RotorBtn, "Rotor", on)
+end
+
+local function SetNoSit(on)
+    noSit = on
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    pcall(function() hum:SetStateEnabled(Enum.HumanoidStateType.Seated, not on) end)
+    if on and hum.SeatPart then
+        hum.Sit = false
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+end
+
+local function StartBomb()
+    if not petMode then warn("[KA52] summon dulu") return end
+    if bombState ~= "idle" then return end
+
+    local targetPl, q = findTargetPlayer(TargetBox.Text)
+    if q ~= "" and not targetPl then warn("[KA52] target ga ketemu") return end
+
+    local cen, n = Vector3.zero, 0
+    table.clear(bombStartCF)
+    table.clear(bombTightOffset)
+    for _, slot in ipairs(ORDNANCE) do
+        local cf = CURRENT_CFRAMES[slot]
+        if PROP_CACHE[slot] and cf then
+            bombStartCF[slot] = cf
+            cen += cf.Position
+            n += 1
+        end
+    end
+    if n == 0 then warn("[KA52] rocket belum ke-match") return end
+    cen /= n
+
+    -- Dua roket dipindahkan menjadi pasangan rapat. FloorCushion pendamping
+    -- tetap menempel ke roket di sisinya (bukan ikut menyebar ke ujung sayap).
+    local rocketSlots = {}
+    for _, slot in ipairs(ORDNANCE) do
+        if propdata[slot].id == "MilitarySpareRockets" and bombStartCF[slot] then
+            rocketSlots[#rocketSlots + 1] = slot
+        end
+    end
+    table.sort(rocketSlots, function(a, b)
+        return bombStartCF[a].Position.X < bombStartCF[b].Position.X
+    end)
+    local rocketOffsets = {}
+    for i, slot in ipairs(rocketSlots) do
+        local side = i - (#rocketSlots + 1) / 2
+        rocketOffsets[slot] = Vector3.new(side * BOMB_PAIR_SPACING, 0, 0)
+        bombTightOffset[slot] = rocketOffsets[slot]
+    end
+    for _, slot in ipairs(ORDNANCE) do
+        if bombStartCF[slot] and not bombTightOffset[slot] then
+            local closest, dist = nil, math.huge
+            for _, rocketSlot in ipairs(rocketSlots) do
+                local d = (bombStartCF[slot].Position - bombStartCF[rocketSlot].Position).Magnitude
+                if d < dist then closest, dist = rocketSlot, d end
+            end
+            if closest then
+                -- Cushion ikut posisi roket pasangan dengan sedikit jarak vertikal.
+                bombTightOffset[slot] = rocketOffsets[closest] + Vector3.new(0, 1.5, 0)
+            else
+                bombTightOffset[slot] = Vector3.zero
+            end
+        end
+    end
+
+    bombCentroid = cen
+    bombLastTargetPos = cen
+    bombTarget = nil
+    bombPitchA = BOMB_PITCH
+    bombYaw = anchorYaw
+
+    local tpos
+    if targetPl then
+        local r = targetPl.Character and targetPl.Character:FindFirstChild("HumanoidRootPart")
+        if not r then warn("[KA52] target belum punya karakter") return end
+        tpos = r.Position
+    end
+
+    if tpos then
+        -- fokus langsung ke player: moncong ngadep player, terbang lurus
+        bombTarget = targetPl
+        bombLastTargetPos = tpos
+        local dx, dz = tpos.X - cen.X, tpos.Z - cen.Z
+        local horiz = math.sqrt(dx * dx + dz * dz)
+        if horiz > 1 then bombYaw = math.atan2(-dx, -dz) end
+        bombPitchA = math.clamp(math.atan2(cen.Y - tpos.Y, math.max(horiz, 0.01)), 0, math.rad(85))
+        bombFallT = math.clamp((tpos - cen).Magnitude / BOMB_SPEED, BOMB_MIN_T, BOMB_MAX_T)
+        bombHeight = math.max(cen.Y - tpos.Y, 0)
+    else
+        local landY = groundYBelow(cen)
+        bombHeight = math.max(cen.Y - landY, 6)
+        bombFallT = math.clamp(math.sqrt(2 * bombHeight / BOMB_GRAVITY), BOMB_MIN_T, BOMB_MAX_T)
+    end
+
+    bombT0 = os.clock()
+    bombState = "drop"
+
+    for _, slot in ipairs(ORDNANCE) do
+        LIFT[slot], LIFT_OFFSET[slot] = 0, 0
+    end
+end
+
+local function SetSummon(on)
+    petMode = on
+    SummonBtn.Text = on and "KA 52: ON" or "SUMMON KA 52"
+    SummonBtn.BackgroundColor3 = on and ON_BG or DARK
+    if on then
+        SetupCharacter()
+        snapNextFrame = true
+        anchorPos = nil
+        warnedNoProp = false
+        SetNoclip(true)
+        UpdateProps()
+        local char = LP.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if root then lastPosition = root.Position end
+    else
+        pilotMode = false
+        SetNoSit(false)
+        bombState = "idle"
+        table.clear(bombStartCF)
+        table.clear(LIFT)
+        table.clear(LIFT_OFFSET)
+        SetInvisible(false)
+        SetFly(false)
+        SetNoclip(false)
+        table.clear(CURRENT_CFRAMES)
+        table.clear(LAST_SEND_TIME)
+        table.clear(LAST_SENT_CF)
+        table.clear(INFLIGHT)
+    end
+end
+
+track(SummonBtn.MouseButton1Click:Connect(function() SetSummon(not petMode) end))
+track(NoclipBtn.MouseButton1Click:Connect(function() SetNoclip(not noclip) end))
+track(FlyBtn.MouseButton1Click:Connect(function() SetFly(not FlyActive) end))
+track(InvisibleBtn.MouseButton1Click:Connect(function() SetInvisible(not IsInvisible) end))
+track(RotorBtn.MouseButton1Click:Connect(function() SetRotor(not RotorOn) end))
+track(BombBtn.MouseButton1Click:Connect(StartBomb))
+track(SpeedMinus.MouseButton1Click:Connect(function() setSpeed(flySpeed - FLY_STEP) end))
+track(SpeedPlus.MouseButton1Click:Connect(function() setSpeed(flySpeed + FLY_STEP) end))
+track(SpeedBox.FocusLost:Connect(function() setSpeed(SpeedBox.Text) end))
+
+local function holdButton(btn, setter)
+    track(btn.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            setter(true)
+        end
+    end))
+    track(btn.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            setter(false)
+        end
+    end))
+end
+holdButton(UpBtn,   function(v) upHeld = v end)
+holdButton(DownBtn, function(v) downHeld = v end)
+
+track(UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.G then
+        SetInvisible(not IsInvisible)
+    elseif input.KeyCode == Enum.KeyCode.J then
+        SetFly(not FlyActive)
+    elseif input.KeyCode == Enum.KeyCode.B then
+        StartBomb()
+    elseif input.KeyCode == Enum.KeyCode.X then
+        SetNoSit(not noSit)
+    end
+end))
+
+-- ============================================================
+-- KIRIM POSISI
+-- ============================================================
+local function pushProp(slot, prop, cf, sendCF, t)
+    local rem = REMOTE_CACHE[slot]
+    if not rem or not rem.Parent then
+        rem = prop:FindFirstChild("SetCurrentCFrame")
+        REMOTE_CACHE[slot] = rem
+    end
+    if not rem or not rem:IsA("RemoteFunction") then return false end
+
+    LAST_SEND_TIME[slot] = t
+    LAST_SENT_CF[slot]   = cf
+
+    INFLIGHT[slot] = (INFLIGHT[slot] or 0) + 1
+    task.spawn(function()
+        local ok = pcall(rem.InvokeServer, rem, sendCF)
+        INFLIGHT[slot] = math.max(0, (INFLIGHT[slot] or 1) - 1)
+        if ok then
+            estimatedPing = estimatedPing * 0.98 + (os.clock() - t) * 0.02
+        end
+    end)
+    return true
+end
+
+local sendCursor = 1
+local function flushSends(t)
+    local budget = MAX_SENDS_PER_FRAME
+    local extrap = math.clamp(NETWORK_TICK_RATE * 0.5 + estimatedPing * 0.5, 0, 0.12)
+    -- Hindari double prediction saat fly berkecepatan tinggi.
+    local push = FlyActive and Vector3.zero or (anchorVel * extrap)
+    for _ = 1, TOTAL do
+        if budget <= 0 then break end
+        local slot = sendCursor
+        sendCursor = slot % TOTAL + 1
+        local prop, cf = PROP_CACHE[slot], CURRENT_CFRAMES[slot]
+        if prop and prop.Parent and cf then
+            local lastT = LAST_SEND_TIME[slot] or 0
+            local inflight = INFLIGHT[slot] or 0
+            if inflight >= MAX_INFLIGHT and t - lastT > MAX_CHOKE_TIMEOUT then
+                INFLIGHT[slot], inflight = 0, 0
+            end
+            if t - lastT >= NETWORK_TICK_RATE and inflight < MAX_INFLIGHT then
+                local last = LAST_SENT_CF[slot]
+                local changed = not last
+                    or (cf.Position - last.Position).Magnitude > POS_EPS
+                    or cf.LookVector:Dot(last.LookVector) < ROT_EPS
+                    or cf.UpVector:Dot(last.UpVector) < ROT_EPS
+                if changed or (t - lastT) > REFRESH_TIME then
+                    local pv = (ORD_SET[slot] and bombState ~= "idle") and Vector3.zero or push
+                    if pushProp(slot, prop, cf, cf + pv, t) then budget -= 1 end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- LOOP UTAMA
+-- ============================================================
+local lastScan, summonAt, lastLabel = 0, 0, 0
+
+track(RS.Heartbeat:Connect(function(dt)
+    if not running then return end
+    dt = math.min(dt, 0.1)
+    local t = os.clock()
+
+    local char = LP.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+
+    if IsInvisible then
+        for part, _ in pairs(VisibleParts) do
+            if part and part.Parent and part.Transparency ~= 1 then
+                pcall(function() part.Transparency = 1 end)
+            end
+        end
+    end
+
+    -- duduk?
+    seatedAny = hum ~= nil and hum.SeatPart ~= nil
+    local seatSlot = (hum and hum.SeatPart) and slotOfSeatPart(hum.SeatPart) or nil
+    scanSeats(t, hum)
+    local pilotNow = petMode and not FlyActive and PILOT_SLOT ~= nil and hum ~= nil
+        and (seatSlot == PILOT_SLOT or PILOT_BY_ME)
+
+    -- fly
+    local moveMag, yawRate = 0, 0
+    local newPos = nil
+    if FlyActive and root and root.Parent then
+        if not flyPos or (root.Position - flyPos).Magnitude > FLY_RESYNC then
+            flyPos = root.Position
+        end
+        local md = getMoveDir(hum)
+        moveMag = math.min(md.Magnitude, 1)
+        if moveMag > 0.05 then
+            local targetYaw = math.atan2(-md.X, -md.Z)
+            local dYaw = (targetYaw - flyYaw + math.pi) % (2 * math.pi) - math.pi
+            local k = 1 - math.exp(-TURN_SMOOTH * dt)
+            flyYaw += dYaw * k
+            yawRate = dYaw * k / math.max(dt, 1e-3)
+        end
+        -- Kecepatan dibaurkan, bukan berubah mendadak saat speed dinaikkan.
+        local desiredVelocity = md * flySpeed + Vector3.new(0, readVertical() * flySpeed * VERTICAL_RATIO, 0)
+        flyVelocity = flyVelocity:Lerp(desiredVelocity, 1 - math.exp(-FLY_ACCEL * dt))
+        flyPos += flyVelocity * dt
+        newPos = flyPos
+    end
+
+    -- pilot
+    if pilotNow and root and root.Parent then
+        if not pilotMode then
+            pilotMode = true
+            heliPos = anchorPos or root.Position
+            local lk = root.CFrame.LookVector
+            ctlYaw = anchorPos and anchorYaw or math.atan2(-lk.X, -lk.Z)
+            ctlVel = Vector3.zero
+        end
+        local md = getMoveDir(hum)
+        moveMag = math.min(md.Magnitude, 1)
+        if moveMag > 0.05 then
+            local targetYaw = math.atan2(-md.X, -md.Z)
+            local dYaw = (targetYaw - ctlYaw + math.pi) % (2 * math.pi) - math.pi
+            local k = 1 - math.exp(-TURN_SMOOTH * dt)
+            ctlYaw += dYaw * k
+            yawRate = dYaw * k / math.max(dt, 1e-3)
+        end
+        local desired = md * flySpeed + Vector3.new(0, readVertical() * flySpeed * VERTICAL_RATIO, 0)
+        ctlVel = ctlVel:Lerp(desired, 1 - math.exp(-CTRL_ACCEL * dt))
+        heliPos = heliPos + ctlVel * dt
+    elseif pilotMode then
+        pilotMode = false
+    end
+
+    -- lean
+    do
+        local tp, tr = 0, 0
+        local sf = math.clamp(flySpeed / 60, 0.5, 1.0)
+        if FlyActive then
+            tp = -moveMag * LEAN_PITCH * sf
+            tr = math.clamp(yawRate * (LEAN_ROLL / 3), -LEAN_ROLL, LEAN_ROLL) * sf
+        elseif pilotMode then
+            local hv = Vector3.new(ctlVel.X, 0, ctlVel.Z)
+            local fwdVec = Vector3.new(-math.sin(ctlYaw), 0, -math.cos(ctlYaw))
+            local fwd = hv:Dot(fwdVec) / math.max(flySpeed, 1)
+            tp = -math.clamp(fwd, -1, 1) * LEAN_PITCH * sf
+            tr = math.clamp(yawRate * (LEAN_ROLL / 3), -LEAN_ROLL, LEAN_ROLL) * sf
+        end
+        local k = 1 - math.exp(-LEAN_SMOOTH * dt)
+        leanPitch += (tp - leanPitch) * k
+        leanRoll  += (tr - leanRoll) * k
+    end
+
+    if newPos and root then
+        if hum and not hum.PlatformStand then hum.PlatformStand = true end
+        root.CFrame = CFrame.new(newPos) * CFrame.Angles(0, flyYaw, 0) * CFrame.Angles(leanPitch, 0, leanRoll)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+
+    -- rotor
+    local rotorTarget = 0
+    if RotorOn then
+        rotorTarget = (FlyActive or pilotMode) and math.min(ROTOR_IDLE + flySpeed * ROTOR_PER_SPEED, ROTOR_MAX) or ROTOR_IDLE
+    end
+    rotorSpeed += (rotorTarget - rotorSpeed) * (1 - math.exp(-2 * dt))
+    rotorAngle = (rotorAngle + rotorSpeed * dt) % (math.pi * 2)
+    tailAngle  = (tailAngle + rotorSpeed * TAIL_RATIO * dt) % (math.pi * 2)
+
+    -- props
+    if petMode and root and root.Parent then
+        if t - lastScan > 0.8 then
+            lastScan = t
+            UpdateProps()
+            if not warnedNoProp and t - summonAt > 3 then
+                local filled = 0
+                for slot = 1, TOTAL do if PROP_CACHE[slot] then filled += 1 end end
+                if filled == 0 then
+                    warnedNoProp = true
+                    warn("[KA52] ga ada prop milik " .. OwnerName .. " yang ke-match. Spawn dulu " .. TOTAL .. " prop-nya.")
+                end
+            end
+        end
+
+        local rootCF  = root.CFrame
+        local rootPos = rootCF.Position
+        local delta   = rootPos - lastPosition
+        lastPosition  = rootPos
+
+        local vel = FlyActive and flyVelocity or (delta / math.max(dt, 0.001))
+        if delta.Magnitude > TELEPORT_SNAP and not FlyActive then vel = Vector3.zero end
+
+        if estimatedPing > 0.15 then
+            NETWORK_TICK_RATE = math.clamp(estimatedPing * 0.5, BASE_TICK_RATE, 0.08)
+        else
+            NETWORK_TICK_RATE = BASE_TICK_RATE
+        end
+
+        velSm = velSm:Lerp(vel, 1 - math.exp(-8 * dt))
+        -- Fly: tanpa prediksi lead ekstra agar formasi tidak maju-mundur.
+        local lead = FlyActive and Vector3.zero or (velSm * FOLLOW_TIME)
+        if lead.Magnitude > MAX_LEAD then lead = lead.Unit * MAX_LEAD end
+        local targetPos = rootPos + lead
+
+        local lk = rootCF.LookVector
+        local tYaw = anchorYaw
+        if lk.X * lk.X + lk.Z * lk.Z > 1e-4 then
+            tYaw = math.atan2(-lk.X, -lk.Z)
+        end
+
+        local snapProps = snapNextFrame
+        if pilotMode then
+            anchorPos, anchorVel = heliPos, ctlVel
+            anchorYaw, anchorYawVel = ctlYaw, 0
+        elseif snapNextFrame or not anchorPos or (targetPos - anchorPos).Magnitude > 120 then
+            anchorPos, anchorVel = targetPos, Vector3.zero
+            anchorYaw, anchorYawVel = tYaw, 0
+            snapProps = true
+        else
+            local followT = FlyActive and 0.06 or FOLLOW_TIME
+            anchorPos, anchorVel = smoothDamp(anchorPos, targetPos, anchorVel, followT, dt)
+            local dYaw = (tYaw - anchorYaw + math.pi) % (2 * math.pi) - math.pi
+            anchorYaw, anchorYawVel = smoothDamp(anchorYaw, anchorYaw + dYaw, anchorYawVel, ROTATE_TIME, dt)
+        end
+
+        local leanCF = LEAN_PIV * CFrame.Angles(leanPitch, 0, leanRoll) * LEAN_PIV_INV
+        local base = CFrame.new(anchorPos) * CFrame.Angles(0, anchorYaw + HELI_YAW_OFFSET, 0) * leanCF
+
+        local alpha    = math.clamp(1 - math.exp(-LERP_SPEED * dt), 0, 1)
+        local alphaRet = math.clamp(1 - math.exp(-BOMB_RETURN_LERP * dt), 0, 1)
+
+        -- missile + lift
+        updateBomb(t)
+        for slot in pairs(LIFT_SLOT) do
+            local want = 0
+            if OCCUPIED[slot] and not (ORD_SET[slot] and bombState ~= "idle") then want = 1 end
+            -- TELEPORT INSTANT: duduk -> sangat tinggi; kosong -> balik langsung
+            -- Nilai berubah seketika, bukan animasi naik/turun.
+            LIFT[slot] = want
+            LIFT_OFFSET[slot] = (want == 1) and LIFT_MAX_HEIGHT or 0
+        end
+
+        for slot = 1, TOTAL do
+            local prop = PROP_CACHE[slot]
+            if prop and prop.Parent then
+                local pose = propdata[slot].cf
+                local dir = ROTOR_DIR[slot]
+                if dir and ROT_PIVOT then
+                    pose = ROT_PIVOT * CFrame.Angles(0, rotorAngle * dir, 0) * ROT_PIVOT_INV * pose
+                elseif TAIL_PIVOT and TAIL_SLOT[slot] then
+                    pose = TAIL_PIVOT * CFrame.fromAxisAngle(TAIL_AXIS, tailAngle) * TAIL_PIVOT_INV * pose
+                end
+
+                local isOrd = ORD_SET[slot]
+                local bcf = nil
+                if isOrd and (bombState == "drop" or bombState == "impact") then
+                    bcf = bombPose(slot, t)
+                end
+
+                if bcf then
+                    CURRENT_CFRAMES[slot] = bcf
+                else
+                    local targetCF = base * pose
+                    local lo = LIFT_OFFSET[slot]
+                    if lo and lo > 0.001 then targetCF = targetCF + Vector3.new(0, lo, 0) end
+                    local cur = CURRENT_CFRAMES[slot]
+                    local a = (isOrd and bombState == "return") and alphaRet or alpha
+                    -- Kursi lift harus langsung teleport, jangan di-Lerp.
+                    if snapProps or not cur or LIFT_SLOT[slot] then
+                        CURRENT_CFRAMES[slot] = targetCF
+                    else
+                        CURRENT_CFRAMES[slot] = cur:Lerp(targetCF, a)
+                    end
+                end
+            end
+        end
+        snapNextFrame = false
+
+        processSizes(t)
+        processColors(t)
+        processTextures(t)
+        flushSends(t)
+    end
+
+    if t - lastLabel > 0.2 then
+        lastLabel = t
+        BombBtn.BackgroundColor3 = (bombState ~= "idle") and ON_BG or DARK
+    end
+end))
+
+track(RS.RenderStepped:Connect(function()
+    if not running or not noclip then return end
+    local char = LP.Character
+    if not char then return end
+    local now = os.clock()
+    if now - lastNoclipRefresh > 1 then
+        lastNoclipRefresh = now
+        table.clear(noclipParts)
+        for _, v in ipairs(char:GetDescendants()) do
+            if v:IsA("BasePart") then noclipParts[#noclipParts + 1] = v end
+        end
+    end
+    for i = 1, #noclipParts do
+        local v = noclipParts[i]
+        if v.Parent and v.CanCollide then v.CanCollide = false end
+    end
+end))
+
+track(LP.CharacterAdded:Connect(function()
+    task.wait(1)
+    if not running then return end
+    IsInvisible, FlyActive, pilotMode, noSit = false, false, false, false
+    flyPos = nil
+    flyVelocity = Vector3.zero
+    upHeld, downHeld = false, false
+    leanPitch, leanRoll = 0, 0
+    setState(InvisibleBtn, "Invisible", false)
+    setState(FlyBtn, "Fly", false)
+    local char = LP.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then lastPosition = root.Position end
+    snapNextFrame = true
+    SetupCharacter()
+end))
+
+_G.__KA52Stop = function()
+    running = false
+    pcall(function() CAS:UnbindAction("KA52_NoJump") end)
+    pcall(function()
+        for part, orig in pairs(VisibleParts) do
+            if part and part.Parent then part.Transparency = orig end
+        end
+    end)
+    pcall(function()
+        local char = LP.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local animate = char and char:FindFirstChild("Animate")
+        if FlyActive then
+            if hum then hum.PlatformStand = false end
+            if animate then animate.Disabled = false end
+        end
+    end)
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    pcall(function() ScreenGui:Destroy() end)
+end
+
+SetupCharacter()
+UpdateProps()
+summonAt = os.clock()
+
+print("KA 52 ALLIGATOR | " .. TOTAL .. " prop | pilot slot " .. tostring(PILOT_SLOT) .. " | missile " .. #ORDNANCE)
