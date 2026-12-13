@@ -1,0 +1,903 @@
+-- Mutant Colosal Tarantula | Smooth Follow + Smooth Walk | Kamuflase (warna tanah) + Brutal Mode | Low Lag
+-- idle: 40 props  walk1: 40 props  walk2: 40 props
+
+local Players  = game:GetService("Players")
+local LP       = Players.LocalPlayer
+local player   = LP
+local CoreGui  = game:GetService("CoreGui")
+local TS       = game:GetService("TweenService")
+local UIS      = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local folder = workspace.WorkspaceCom:FindFirstChild("001_TrafficCones")
+
+local GUI_NAME = "Indominus_Camouflage_Overclock_Hub"
+do
+    local pg = LP:WaitForChild("PlayerGui")
+    for _, n in ipairs({ GUI_NAME, "DragonLerpGUI_SmoothV2" }) do
+        local old = pg:FindFirstChild(n) or CoreGui:FindFirstChild(n)
+        if old then old:Destroy() end
+    end
+end
+
+-- ============================================================
+-- STATE (diubah oleh GUI, diproses di Heartbeat)
+-- ============================================================
+local isOn          = false   -- SUMMON TARANTULA (ganti true kalau mau langsung muncul)
+local camoOn        = false
+local brutalOn      = false
+local noclipOn      = false
+local scriptRunning = true
+
+-- ============================================================
+-- GUI
+-- ============================================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = GUI_NAME
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function() ScreenGui.Parent = CoreGui end)
+if not ScreenGui.Parent then
+    ScreenGui.Parent = LP:WaitForChild("PlayerGui")
+end
+
+ScreenGui.AncestryChanged:Connect(function()
+    if not ScreenGui.Parent then scriptRunning = false end
+end)
+
+local Main = Instance.new("Frame")
+Main.Name = "Frame"
+Main.AnchorPoint = Vector2.new(0, 0)
+Main.BackgroundColor3 = Color3.fromRGB(5, 0, 0)
+Main.BorderSizePixel = 0
+Main.Position = UDim2.new(0.05, 0, 0.15, 0)
+Main.Size = UDim2.new(0, 220, 0, 520)
+Main.ClipsDescendants = true
+Main.Parent = ScreenGui
+
+local Header = Instance.new("Frame")
+Header.Name = "Frame"
+Header.BackgroundColor3 = Color3.fromRGB(40, 0, 0)
+Header.BorderSizePixel = 0
+Header.Size = UDim2.new(1, 0, 0, 30)
+Header.Parent = Main
+
+local Title = Instance.new("TextLabel")
+Title.Name = "TextLabel"
+Title.BackgroundTransparency = 1
+Title.BorderSizePixel = 1
+Title.Position = UDim2.new(0, 8, 0, 0)
+Title.Size = UDim2.new(1, -40, 1, 0)
+Title.Text = "Mutant Colosal Tarantula"
+Title.TextColor3 = Color3.fromRGB(255, 30, 30)
+Title.TextSize = 13
+Title.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.TextYAlignment = Enum.TextYAlignment.Center
+Title.Parent = Header
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Name = "TextButton"
+MinBtn.BackgroundColor3 = Color3.fromRGB(5, 0, 0)
+MinBtn.BorderColor3 = Color3.fromRGB(150, 0, 0)
+MinBtn.BorderSizePixel = 1
+MinBtn.Position = UDim2.new(1, -26, 0, 4)
+MinBtn.Size = UDim2.new(0, 22, 0, 22)
+MinBtn.Text = "▲"
+MinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MinBtn.TextSize = 12
+MinBtn.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+MinBtn.AutoButtonColor = true
+MinBtn.Parent = Header
+
+local BtnCorner = Instance.new("UICorner")
+BtnCorner.CornerRadius = UDim.new(0, 4)
+BtnCorner.Parent = MinBtn
+
+local Container = Instance.new("Frame")
+Container.Name = "Frame"
+Container.BackgroundTransparency = 1
+Container.BorderSizePixel = 1
+Container.Position = UDim2.new(0, 0, 0, 30)
+Container.Size = UDim2.new(1, 0, 1, -30)
+Container.ClipsDescendants = true
+Container.Parent = Main
+
+local ButtonList = Instance.new("Frame")
+ButtonList.Name = "Frame"
+ButtonList.BackgroundTransparency = 1
+ButtonList.BorderSizePixel = 1
+ButtonList.Position = UDim2.new(0, 5, 0, 5)
+ButtonList.Size = UDim2.new(1, -10, 0, 155)
+ButtonList.Parent = Container
+
+local function makeButton(text, scaleY)
+    local btn = Instance.new("TextButton")
+    btn.Name = "TextButton"
+    btn.BackgroundColor3 = Color3.fromRGB(40, 0, 0)
+    btn.BorderColor3 = Color3.fromRGB(150, 0, 0)
+    btn.BorderSizePixel = 1
+    btn.Position = UDim2.new(0, 0, scaleY, 0)
+    btn.Size = UDim2.new(1, 0, 0.18, 0)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 30, 30)
+    btn.TextSize = 11
+    btn.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+    btn.AutoButtonColor = true
+    btn.Parent = ButtonList
+    return btn
+end
+
+local SummonBtn    = makeButton("SUMMON TARANTULA",    0)
+local NoclipBtn    = makeButton("Noclip: OFF",          0.21)
+local KamuflaseBtn = makeButton("SKILL KAMUFLASE: OFF", 0.42)
+local SoundEspBtn  = makeButton("SKILL SOUND ESP: OFF", 0.63)
+local BrutalBtn    = makeButton("BRUTAL MODE: OFF",     0.84)
+
+local Divider = Instance.new("Frame")
+Divider.Name = "Frame"
+Divider.BackgroundColor3 = Color3.fromRGB(150, 0, 0)
+Divider.BorderSizePixel = 0
+Divider.Position = UDim2.new(0, 5, 0, 165)
+Divider.Size = UDim2.new(1, -10, 0, 1)
+Divider.Parent = Container
+
+local BombPanel = Instance.new("Frame")
+BombPanel.Name = "Frame"
+BombPanel.BackgroundTransparency = 1
+BombPanel.BorderSizePixel = 1
+BombPanel.Position = UDim2.new(0, 5, 0, 170)
+BombPanel.Size = UDim2.new(1, -10, 0, 295)
+BombPanel.Parent = Container
+
+local BombCounter = Instance.new("TextLabel")
+BombCounter.Name = "TextLabel"
+BombCounter.BackgroundTransparency = 1
+BombCounter.BorderSizePixel = 1
+BombCounter.Position = UDim2.new(0, 0, 0, 0)
+BombCounter.Size = UDim2.new(1, 0, 0, 18)
+BombCounter.Text = "BOMBS COUNTER: 0"
+BombCounter.TextColor3 = Color3.fromRGB(255, 255, 255)
+BombCounter.TextSize = 12
+BombCounter.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+BombCounter.TextXAlignment = Enum.TextXAlignment.Center
+BombCounter.TextYAlignment = Enum.TextYAlignment.Center
+BombCounter.Parent = BombPanel
+
+local function makeBombButton(text, yOffset)
+    local btn = Instance.new("TextButton")
+    btn.Name = "TextButton"
+    btn.BackgroundColor3 = Color3.fromRGB(40, 0, 0)
+    btn.BorderColor3 = Color3.fromRGB(150, 0, 0)
+    btn.BorderSizePixel = 1
+    btn.Position = UDim2.new(0, 0, 0, yOffset)
+    btn.Size = UDim2.new(1, 0, 0, 22)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 30, 30)
+    btn.TextSize = 11
+    btn.FontFace = Font.new("rbxasset://fonts/families/SourceSansPro.json", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+    btn.AutoButtonColor = true
+    btn.Parent = BombPanel
+    return btn
+end
+
+local TpDupeBtn    = makeBombButton("SKILL TP + DUPE BOMB", 20)
+local EquipAllBtn  = makeBombButton("EQUIP ALL BOMBS",      45)
+local PlaceAllBtn  = makeBombButton("PLACE ALL BOMBS",      70)
+local DetonateBtn  = makeBombButton("DETONATE ALL BOMBS",   95)
+local PoisonBite   = makeBombButton("poisonous bite",       120)
+local DeathLeap    = makeBombButton("divine death leap",    145)
+local ExecutionBtn = makeBombButton("lethal execution",     170)
+local InvisibleBtn = makeBombButton("INVISIBLE: OFF",       195)
+
+local Footer = Instance.new("TextLabel")
+Footer.Name = "TextLabel"
+Footer.BackgroundTransparency = 1
+Footer.BorderSizePixel = 1
+Footer.Position = UDim2.new(0, 0, 1, -15)
+Footer.Size = UDim2.new(1, 0, 0, 15)
+Footer.Text = "spesial event:: DYTON_txt"
+Footer.TextColor3 = Color3.fromRGB(150, 0, 0)
+Footer.TextSize = 9
+Footer.FontFace = Font.new("rbxasset://fonts/families/Inconsolata.json", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+Footer.TextXAlignment = Enum.TextXAlignment.Center
+Footer.TextYAlignment = Enum.TextYAlignment.Center
+Footer.Parent = Container
+
+-- ============================================================
+-- TOMBOL YANG SUDAH TERHUBUNG KE FUNGSI
+-- ============================================================
+local OFF_BG = Color3.fromRGB(40, 0, 0)
+local ON_BG  = Color3.fromRGB(110, 0, 0)
+
+local function setToggle(btn, label, on)
+    btn.Text = label .. ": " .. (on and "ON" or "OFF")
+    btn.BackgroundColor3 = on and ON_BG or OFF_BG
+end
+
+local function setSummon(on)
+    SummonBtn.Text = on and "UNSUMMON TARANTULA" or "SUMMON TARANTULA"
+    SummonBtn.BackgroundColor3 = on and ON_BG or OFF_BG
+end
+setSummon(isOn)
+
+SummonBtn.MouseButton1Click:Connect(function()
+    isOn = not isOn
+    setSummon(isOn)
+end)
+NoclipBtn.MouseButton1Click:Connect(function()
+    noclipOn = not noclipOn
+    setToggle(NoclipBtn, "Noclip", noclipOn)
+end)
+KamuflaseBtn.MouseButton1Click:Connect(function()
+    camoOn = not camoOn
+    setToggle(KamuflaseBtn, "SKILL KAMUFLASE", camoOn)
+end)
+BrutalBtn.MouseButton1Click:Connect(function()
+    brutalOn = not brutalOn
+    setToggle(BrutalBtn, "BRUTAL MODE", brutalOn)
+end)
+
+-- tombol lain belum ada fungsinya (tampilan saja)
+local function bindToggle(btn)
+    btn.MouseButton1Click:Connect(function()
+        local txt = btn.Text
+        if txt:find(": OFF") then
+            btn.Text = (txt:gsub(": OFF", ": ON"))
+        elseif txt:find(": ON") then
+            btn.Text = (txt:gsub(": ON", ": OFF"))
+        end
+    end)
+end
+bindToggle(SoundEspBtn)
+bindToggle(InvisibleBtn)
+
+-- ============================================================
+-- MINIMIZE + DRAG
+-- ============================================================
+local OPEN_HEIGHT   = 520
+local CLOSED_HEIGHT = 30
+local FRAME_WIDTH   = 220
+
+local isMinimized = false
+local dragging, dragStart, startPos = false, nil, nil
+
+Header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging  = true
+        dragStart = input.Position
+        startPos  = Main.Position
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+    or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - dragStart
+        local newX = math.floor(startPos.X.Offset + delta.X)
+        local newY = math.floor(startPos.Y.Offset + delta.Y)
+        Main.Position = UDim2.new(startPos.X.Scale, newX, startPos.Y.Scale, newY)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+MinBtn.MouseButton1Click:Connect(function()
+    isMinimized = not isMinimized
+    MinBtn.Text = isMinimized and "▼" or "▲"
+
+    local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+
+    if isMinimized then
+        Container.Visible = false
+        TS:Create(Main, tweenInfo, {
+            Size = UDim2.new(0, FRAME_WIDTH, 0, CLOSED_HEIGHT)
+        }):Play()
+    else
+        TS:Create(Main, tweenInfo, {
+            Size = UDim2.new(0, FRAME_WIDTH, 0, OPEN_HEIGHT)
+        }):Play()
+        task.delay(0.05, function()
+            Container.Visible = true
+        end)
+    end
+end)
+
+-- ============================================================
+-- BASE ROTASI
+-- ============================================================
+local idleBase  = CFrame.Angles(0,  0.09, 0)
+local walk1Base = CFrame.Angles(0,  0.03, 0)
+local walk2Base = CFrame.Angles(0,  0.01, 0)
+
+-- ============================================================
+-- IDLE DATA (40 props)
+-- ============================================================
+local idleData = {
+    {id="Block2",              size=Vector3.new(14.07,4.78,4.69),  cf=CFrame.new(0.47,8.44,-6.16)*CFrame.Angles(-3.13,-1.46,-3.13)},
+    {id="Block2",              size=Vector3.new(18.75,6.38,6.25),  cf=CFrame.new(-1.29,11.8,9)*CFrame.Angles(-2.14,-1.05,-1.81)},
+    {id="Block2",              size=Vector3.new(18.75,6.37,6.25),  cf=CFrame.new(-1.31,11.85,9)*CFrame.Angles(1.47,-1.15,1.86)},
+    {id="PillarLarge",         size=Vector3.new(2.29,13.77,2.29),  cf=CFrame.new(2.64,10.44,-10.01)*CFrame.Angles(-1.37,-0.44,-1.11)},
+    {id="PillarLarge",         size=Vector3.new(2.33,14.06,2.33),  cf=CFrame.new(-0.87,10.7,-10.32)*CFrame.Angles(-1.28,0.43,0.89)},
+    {id="PillarLarge",         size=Vector3.new(2.31,13.91,2.31),  cf=CFrame.new(2.17,10.64,-5.53)*CFrame.Angles(0.17,0.15,-1.36)},
+    {id="PillarLarge",         size=Vector3.new(2.41,14.49,2.41),  cf=CFrame.new(-1.24,10.96,-6.1)*CFrame.Angles(-1.42,0.2,1.13)},
+    {id="PillarLarge",         size=Vector3.new(2.33,14.06,2.33),  cf=CFrame.new(1.41,10.59,-3.44)*CFrame.Angles(1.63,0.43,-1.19)},
+    {id="PillarLarge",         size=Vector3.new(2.26,13.62,2.26),  cf=CFrame.new(-0.96,10.66,-4.1)*CFrame.Angles(-1.51,0.47,1.82)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(13.04,16.14,1.59)*CFrame.Angles(-0.75,0.47,-2.74)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(-12.09,16.19,-0.66)*CFrame.Angles(-0.91,-0.69,2.46)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(15.2,13.86,-7)*CFrame.Angles(-1.54,0.88,-1.67)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(-13.52,14.26,-11.63)*CFrame.Angles(-1.98,-0.88,1.12)},
+    {id="LargeArch",           size=Vector3.new(1.7,5.11,25.54),   cf=CFrame.new(18.66,5.18,-16.91)*CFrame.Angles(-1.24,-0.74,-1.14)},
+    {id="LargeArch",           size=Vector3.new(1.7,5.11,25.54),   cf=CFrame.new(-14.81,5.58,-20.62)*CFrame.Angles(-1.05,0.6,0.81)},
+    {id="FurnitureCouchBrown", size=Vector3.new(4.95,1.67,2.12),   cf=CFrame.new(2.26,7.8,-13.22)*CFrame.Angles(2.6,-1.48,1.03)},
+    {id="FurnitureCouchBrown", size=Vector3.new(4.95,1.67,2.12),   cf=CFrame.new(0.03,7.78,-13.42)*CFrame.Angles(0.37,1.45,1.19)},
+    {id="FloorCushion",        size=Vector3.new(1.93,0.34,1.82),   cf=CFrame.new(2.25,6.28,-10.62)*CFrame.Angles(-1.97,0,-0.01)},
+    {id="FloorCushion",        size=Vector3.new(1.93,0.34,1.82),   cf=CFrame.new(-0.03,6.23,-10.94)*CFrame.Angles(-1.97,0,-0.01)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(8.3,0.16,22.82),   cf=CFrame.new(-1.43,19.18,10.52)*CFrame.Angles(-0.46,-0.1,-1.66)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(9.67,0.18,26.58),  cf=CFrame.new(2.13,17.28,10.49)*CFrame.Angles(-0.45,0.01,-2.15)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(9.59,0.18,26.36),  cf=CFrame.new(-5.14,17.53,9.14)*CFrame.Angles(-0.53,-0.26,-1.15)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(4.96,0.09,13.64),  cf=CFrame.new(0.2,14.15,-5.29)*CFrame.Angles(-0.2,-0.11,-1.63)},
+    {id="PillarLarge",         size=Vector3.new(1.95,11.74,1.95),  cf=CFrame.new(3.19,10.08,-11.38)*CFrame.Angles(1.86,0.32,-2.52)},
+    {id="PillarLarge",         size=Vector3.new(1.93,11.6,1.93),   cf=CFrame.new(-1.34,10.09,-11.8)*CFrame.Angles(2.79,1.14,2.34)},
+    {id="LargeArch",           size=Vector3.new(1.4,4.21,21.07),   cf=CFrame.new(11.11,4.79,-21.82)*CFrame.Angles(-1.08,-0.37,-0.59)},
+    {id="LargeArch",           size=Vector3.new(1.4,4.21,21.07),   cf=CFrame.new(-5.7,5.1,-23.92)*CFrame.Angles(-0.99,0.19,0.28)},
+    {id="TubeLamp",            size=Vector3.new(1,5.72,1),          cf=CFrame.new(0.54,11.78,-7.66)*CFrame.Angles(1.56,0.01,-3.04)},
+    {id="TubeLamp",            size=Vector3.new(1.01,5.78,1.01),    cf=CFrame.new(1.97,11.01,-7.54)*CFrame.Angles(1.56,0.01,-3.04)},
+    {id="TubeLamp",            size=Vector3.new(0.94,5.39,0.94),    cf=CFrame.new(-0.72,11.13,-8.29)*CFrame.Angles(1.56,0.01,-3.04)},
+    {id="FloorCushion",        size=Vector3.new(4.54,0.8,4.28),    cf=CFrame.new(16.1,-0.55,-27.5)*CFrame.Angles(-0.56,-0.58,1.19)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(15.11,2.95,-26.3)*CFrame.Angles(-0.56,-0.58,1.19)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(13.97,5.49,-24.78)*CFrame.Angles(-0.56,-0.58,1.19)},
+    {id="FloorCushion",        size=Vector3.new(4.54,0.8,4.28),    cf=CFrame.new(-8.38,0.15,-30.75)*CFrame.Angles(2.64,-0.39,-1.73)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(-7.7,4.03,-29.26)*CFrame.Angles(2.64,-0.39,-1.73)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(-6.99,6.26,-27.35)*CFrame.Angles(2.63,-0.41,-1.73)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(3.26,13.71,-3.47)*CFrame.Angles(-1.26,0.58,1.35)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(-1.42,15.04,-4.02)*CFrame.Angles(-1.4,-0.56,1.53)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(4.51,13.99,-8.11)*CFrame.Angles(-1.9,0.6,1.71)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(-1.75,15.31,-8.99)*CFrame.Angles(-2.12,-0.41,1.18)},
+}
+
+-- ============================================================
+-- WALK1 DATA (40 props)
+-- ============================================================
+local walk1Data = {
+    {id="PillarLarge",         size=Vector3.new(2.29,13.77,2.29),  cf=CFrame.new(2.4,10.17,-10.25)*CFrame.Angles(-1.12,-0.72,-0.64)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(4.96,0.09,13.64),  cf=CFrame.new(0.14,14.15,-5.56)*CFrame.Angles(-0.2,-0.05,-1.62)},
+    {id="LargeArch",           size=Vector3.new(1.7,5.11,25.54),   cf=CFrame.new(-11.54,5.87,-21.22)*CFrame.Angles(-1.13,0.48,0.76)},
+    {id="PillarLarge",         size=Vector3.new(2.33,14.06,2.33),  cf=CFrame.new(-1.34,11.02,-10.47)*CFrame.Angles(-1.31,0.45,0.75)},
+    {id="PillarLarge",         size=Vector3.new(1.95,11.74,1.95),  cf=CFrame.new(2.9,9.87,-11.98)*CFrame.Angles(1.95,0.23,-2.85)},
+    {id="FloorCushion",        size=Vector3.new(1.93,0.34,1.82),   cf=CFrame.new(1.98,6.12,-12.99)*CFrame.Angles(-1.54,-0.1,-0.21)},
+    {id="FloorCushion",        size=Vector3.new(4.54,0.8,4.28),    cf=CFrame.new(11.16,0.56,-30.5)*CFrame.Angles(-0.45,-0.42,1.37)},
+    {id="LargeArch",           size=Vector3.new(1.7,5.11,25.54),   cf=CFrame.new(11.09,8.29,-16.32)*CFrame.Angles(-1.46,-0.52,-0.87)},
+    {id="FurnitureCouchBrown", size=Vector3.new(4.95,1.67,2.12),   cf=CFrame.new(-0.93,8.37,-14.61)*CFrame.Angles(2.47,1.38,-0.47)},
+    {id="TubeLamp",            size=Vector3.new(1.01,5.78,1.01),    cf=CFrame.new(1.76,11.01,-7.92)*CFrame.Angles(1.56,0.01,-3.1)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(-8.43,4.36,-24.45)*CFrame.Angles(2.36,-0.5,-1.54)},
+    {id="FloorCushion",        size=Vector3.new(4.54,0.8,4.28),    cf=CFrame.new(-9.99,0.75,-25.09)*CFrame.Angles(2.4,-0.5,-1.52)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(-10.38,18.93,-11.38)*CFrame.Angles(-2.24,-0.96,1.2)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(10.32,3.83,-29.11)*CFrame.Angles(-0.45,-0.42,1.37)},
+    {id="LargeArch",           size=Vector3.new(1.4,4.21,21.07),   cf=CFrame.new(-6.03,6.88,-20.28)*CFrame.Angles(-1.26,0.37,0.16)},
+    {id="PillarLarge",         size=Vector3.new(2.33,14.06,2.33),  cf=CFrame.new(2,10.15,-3.65)*CFrame.Angles(1.77,0.73,-1.58)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(-13.03,16.13,-2.09)*CFrame.Angles(-0.94,-0.68,2.26)},
+    {id="PillarLarge",         size=Vector3.new(1.93,11.6,1.93),   cf=CFrame.new(-1.98,9.92,-11.86)*CFrame.Angles(2.3,0.99,3.01)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(13.24,15.7,-11.5)*CFrame.Angles(-2.37,0.76,-0.73)},
+    {id="PillarLarge",         size=Vector3.new(2.31,13.91,2.31),  cf=CFrame.new(2.62,10.37,-5.72)*CFrame.Angles(0.29,0.58,-1.31)},
+    {id="Block2",              size=Vector3.new(18.75,6.38,6.25),  cf=CFrame.new(2.93,9.48,7.06)*CFrame.Angles(-1.13,-1.04,-0.93)},
+    {id="PillarLarge",         size=Vector3.new(2.26,13.62,2.26),  cf=CFrame.new(-1.53,10.55,-3.85)*CFrame.Angles(-1.62,0.41,1.72)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(9.43,6.15,-27.41)*CFrame.Angles(-0.45,-0.42,1.37)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(9.59,0.18,26.36),  cf=CFrame.new(0.05,14.43,9.89)*CFrame.Angles(-0.28,0.14,-1.01)},
+    {id="LargeArch",           size=Vector3.new(1.4,4.21,21.07),   cf=CFrame.new(7.32,5.16,-24.03)*CFrame.Angles(-0.98,-0.31,-0.36)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(8.3,0.16,22.83),   cf=CFrame.new(4.03,15.68,9.83)*CFrame.Angles(-0.23,0.31,-1.55)},
+    {id="PillarLarge",         size=Vector3.new(2.41,14.49,2.41),  cf=CFrame.new(-1.39,10.56,-5.53)*CFrame.Angles(-1.52,0.71,1.09)},
+    {id="TubeLamp",            size=Vector3.new(0.94,5.39,0.94),    cf=CFrame.new(-0.97,11.13,-8.5)*CFrame.Angles(1.56,0.01,-3.1)},
+    {id="Block2",              size=Vector3.new(18.75,6.38,6.25),  cf=CFrame.new(2.92,9.52,7.08)*CFrame.Angles(0.91,-1.01,0.97)},
+    {id="Block2",              size=Vector3.new(14.07,4.78,4.69),  cf=CFrame.new(0.35,8.44,-6.46)*CFrame.Angles(-3.11,-1.53,-3.11)},
+    {id="FurnitureCouchBrown", size=Vector3.new(4.95,1.67,2.12),   cf=CFrame.new(2.01,8.25,-14.41)*CFrame.Angles(2.8,-1.26,0.79)},
+    {id="FloorCushion",        size=Vector3.new(1.93,0.34,1.82),   cf=CFrame.new(-0.72,6.25,-13.35)*CFrame.Angles(-1.52,0.05,0.22)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(9.67,0.18,26.58),  cf=CFrame.new(7.04,14.08,8)*CFrame.Angles(-0.23,0.43,-2.04)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(-7.3,6.96,-23.76)*CFrame.Angles(2.4,-0.52,-1.52)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(3.3,13.71,-3.95)*CFrame.Angles(-1.3,0.6,1.42)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(-1.4,15.04,-4.19)*CFrame.Angles(-1.36,-0.55,1.6)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(4.26,13.99,-8.66)*CFrame.Angles(-1.94,0.58,1.79)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(-2.04,15.31,-9.13)*CFrame.Angles(-2.1,-0.45,1.24)},
+    {id="TubeLamp",            size=Vector3.new(1,5.72,1),          cf=CFrame.new(0.32,11.78,-7.95)*CFrame.Angles(1.56,0.01,-3.1)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.05,1.66),  cf=CFrame.new(12.02,19.71,-1.73)*CFrame.Angles(-0.96,0.88,-2.36)},
+}
+
+-- ============================================================
+-- WALK2 DATA (40 props)
+-- ============================================================
+local walk2Data = {
+    {id="PillarLarge",         size=Vector3.new(2.29,13.77,2.29),  cf=CFrame.new(2.83,10.28,-12.55)*CFrame.Angles(-1.3,-0.54,-0.79)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(4.96,0.09,13.64),  cf=CFrame.new(0.65,14.15,-7.72)*CFrame.Angles(-0.2,-0.02,-1.61)},
+    {id="LargeArch",           size=Vector3.new(1.7,5.11,25.54),   cf=CFrame.new(-9.83,8.72,-19.16)*CFrame.Angles(-1.39,0.51,0.98)},
+    {id="PillarLarge",         size=Vector3.new(2.33,14.06,2.33),  cf=CFrame.new(-1.1,10.6,-12.52)*CFrame.Angles(-1.15,0.77,0.71)},
+    {id="PillarLarge",         size=Vector3.new(1.95,11.74,1.95),  cf=CFrame.new(3.15,9.72,-14.22)*CFrame.Angles(2.25,0.48,-2.83)},
+    {id="FloorCushion",        size=Vector3.new(1.93,0.34,1.82),   cf=CFrame.new(2.08,6.09,-15.35)*CFrame.Angles(-1.51,-0.02,-0.03)},
+    {id="FloorCushion",        size=Vector3.new(4.54,0.8,4.28),    cf=CFrame.new(13.64,3.52,-28.71)*CFrame.Angles(-0.51,-0.55,1.35)},
+    {id="LargeArch",           size=Vector3.new(1.7,5.11,25.54),   cf=CFrame.new(13.22,6.03,-20.64)*CFrame.Angles(-1.34,-0.54,-0.86)},
+    {id="FurnitureCouchBrown", size=Vector3.new(4.95,1.67,2.12),   cf=CFrame.new(-0.43,8.32,-16.76)*CFrame.Angles(2.6,1.5,-0.58)},
+    {id="TubeLamp",            size=Vector3.new(1.01,5.78,1.01),    cf=CFrame.new(2.2,11.01,-10.13)*CFrame.Angles(1.56,0.01,-3.13)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(-8.44,1.95,-28.11)*CFrame.Angles(2.35,-0.47,-1.63)},
+    {id="FloorCushion",        size=Vector3.new(4.54,0.8,4.28),    cf=CFrame.new(-9.68,-1.71,-28.78)*CFrame.Angles(2.39,-0.47,-1.62)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(-11.99,17.4,-12.94)*CFrame.Angles(-2.27,-0.98,1.03)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(12.46,6.74,-27.59)*CFrame.Angles(-0.51,-0.55,1.35)},
+    {id="LargeArch",           size=Vector3.new(1.4,4.21,21.07),   cf=CFrame.new(-6.24,4.38,-23.9)*CFrame.Angles(-1.27,0.31,0.23)},
+    {id="PillarLarge",         size=Vector3.new(2.33,14.06,2.33),  cf=CFrame.new(2.77,10.24,-5.98)*CFrame.Angles(1.65,0.54,-1.55)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(-9.45,18.96,-3.42)*CFrame.Angles(-0.69,-0.21,2.8)},
+    {id="PillarLarge",         size=Vector3.new(1.93,11.6,1.93),   cf=CFrame.new(-1.68,9.94,-14.11)*CFrame.Angles(2.32,1.03,2.69)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(11.99,18.04,-12.71)*CFrame.Angles(-2.29,0.91,-0.93)},
+    {id="PillarLarge",         size=Vector3.new(2.31,13.91,2.31),  cf=CFrame.new(3.05,10.22,-7.98)*CFrame.Angles(0.13,0.56,-0.99)},
+    {id="Block2",              size=Vector3.new(18.75,6.38,6.25),  cf=CFrame.new(-2.13,10.52,4.53)*CFrame.Angles(-2.25,-0.96,-2.18)},
+    {id="PillarLarge",         size=Vector3.new(2.26,13.62,2.26),  cf=CFrame.new(-1.09,10.17,-5.79)*CFrame.Angles(-1.71,0.75,1.86)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(11.23,9.04,-26.12)*CFrame.Angles(-0.51,-0.55,1.35)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(9.59,0.18,26.36),  cf=CFrame.new(-6.19,15.52,4.77)*CFrame.Angles(-0.35,-0.48,-1.2)},
+    {id="LargeArch",           size=Vector3.new(1.4,4.21,21.07),   cf=CFrame.new(8.72,8.13,-22.99)*CFrame.Angles(-1.06,-0.42,-0.45)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(8.3,0.16,22.83),   cf=CFrame.new(-2.97,16.79,7.09)*CFrame.Angles(-0.27,-0.32,-1.7)},
+    {id="PillarLarge",         size=Vector3.new(2.41,14.49,2.41),  cf=CFrame.new(-1.24,10.73,-7.9)*CFrame.Angles(-1.65,0.54,1.22)},
+    {id="TubeLamp",            size=Vector3.new(0.94,5.39,0.94),    cf=CFrame.new(-0.55,11.13,-10.62)*CFrame.Angles(1.56,0.01,-3.13)},
+    {id="Block2",              size=Vector3.new(18.75,6.38,6.25),  cf=CFrame.new(-2.15,10.57,4.54)*CFrame.Angles(2.08,-1.06,2.31)},
+    {id="Block2",              size=Vector3.new(14.07,4.78,4.69),  cf=CFrame.new(0.84,8.44,-8.62)*CFrame.Angles(-3.01,-1.56,-3.01)},
+    {id="FurnitureCouchBrown", size=Vector3.new(4.95,1.67,2.12),   cf=CFrame.new(2.01,8.29,-16.78)*CFrame.Angles(2.86,-1.46,0.83)},
+    {id="FloorCushion",        size=Vector3.new(1.93,0.34,1.82),   cf=CFrame.new(-0.17,6.15,-15.43)*CFrame.Angles(-1.51,-0.04,0.14)},
+    {id="ShapeCarRaceStraight",size=Vector3.new(9.67,0.18,26.58),  cf=CFrame.new(0.57,15.17,7.54)*CFrame.Angles(-0.25,-0.2,-2.18)},
+    {id="FloorCushion",        size=Vector3.new(2.93,0.52,2.76),   cf=CFrame.new(-7.54,4.58,-27.4)*CFrame.Angles(2.38,-0.49,-1.62)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(3.87,13.71,-6.2)*CFrame.Angles(-1.32,0.6,1.46)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(-0.84,15.04,-6.3)*CFrame.Angles(-1.34,-0.54,1.64)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(4.68,13.99,-10.94)*CFrame.Angles(-1.96,0.57,1.82)},
+    {id="FloorCorner2Quarter", size=Vector3.new(9.83,1.47,10.54),  cf=CFrame.new(-1.58,15.33,-11.17)*CFrame.Angles(-2.07,-0.45,1.27)},
+    {id="TubeLamp",            size=Vector3.new(1,5.72,1),          cf=CFrame.new(0.76,11.78,-10.11)*CFrame.Angles(1.56,0.01,-3.13)},
+    {id="PillarSmall",         size=Vector3.new(1.66,25.04,1.66),  cf=CFrame.new(13.36,17.49,-5.02)*CFrame.Angles(-1.35,1,-1.85)},
+}
+
+-- ============================================================
+-- CACHE PROPS (pose sudah di-precompute dengan base rotasi)
+-- ============================================================
+local cached = {}
+
+local function tryMatch(propId, propSize, dataList, loose)
+    if not loose then
+        for i = #dataList, 1, -1 do
+            local d = dataList[i]
+            if d.id == propId and (propSize - d.size).Magnitude < 0.1 then
+                table.remove(dataList, i)
+                return d.cf, d
+            end
+        end
+        return nil
+    end
+    -- loose: id sama saja, ambil ukuran yang paling dekat
+    local bestI, bestDiff = nil, math.huge
+    for i = #dataList, 1, -1 do
+        local d = dataList[i]
+        if d.id == propId then
+            local diff = (propSize - d.size).Magnitude
+            if diff < bestDiff then bestI, bestDiff = i, diff end
+        end
+    end
+    if bestI then
+        local d = table.remove(dataList, bestI)
+        return d.cf, d
+    end
+    return nil
+end
+
+local function collectParts(prop)
+    local parts = {}
+    if prop:IsA("BasePart") then table.insert(parts, prop) end
+    for _, d in ipairs(prop:GetDescendants()) do
+        if d:IsA("BasePart") then table.insert(parts, d) end
+    end
+    return parts
+end
+
+local knownProps = {}
+
+local function returnData(item)
+    if item.rawIdle  then table.insert(idleData,  item.rawIdle)  end
+    if item.rawWalk1 then table.insert(walk1Data, item.rawWalk1) end
+    if item.rawWalk2 then table.insert(walk2Data, item.rawWalk2) end
+end
+
+local warned = {}
+
+-- scan prop milikmu: dipanggil ulang berkala, prop baru langsung dipasang ke slot
+local function scanProps()
+    if not (folder and folder.Parent) then
+        local wc = workspace:FindFirstChild("WorkspaceCom")
+        folder = wc and wc:FindFirstChild("001_TrafficCones")
+    end
+    if not folder then return false end
+
+    -- prop hilang: kembalikan data pose-nya supaya prop baru bisa pakai slot itu
+    for i = #cached, 1, -1 do
+        local item = cached[i]
+        if not item.prop.Parent then
+            returnData(item)
+            knownProps[item.prop] = nil
+            table.remove(cached, i)
+        end
+    end
+
+    local fresh = {}
+    local myName = "Prop" .. player.Name
+    for _, prop in ipairs(folder:GetChildren()) do
+        if prop.Name == myName and not knownProps[prop] then
+            local propId = prop:GetAttribute("ID") or prop:GetAttribute("id")
+            local remote = prop:FindFirstChild("SetCurrentCFrame")
+            local propSize = (prop:IsA("BasePart") and prop.Size)
+                         or (prop:IsA("Model")    and prop:GetExtentsSize())
+            if propId and remote and propSize then
+                table.insert(fresh, { prop = prop, id = propId, remote = remote, size = propSize })
+            end
+        end
+    end
+
+    local function add(f, loose)
+        local mIdle, rIdle = tryMatch(f.id, f.size, idleData, loose)
+        if not mIdle and not loose then return false end
+        local mWalk1, rWalk1 = tryMatch(f.id, f.size, walk1Data, loose)
+        if not mWalk1 and not loose then mWalk1, rWalk1 = tryMatch(f.id, f.size, walk1Data, true) end
+        local mWalk2, rWalk2 = tryMatch(f.id, f.size, walk2Data, loose)
+        if not mWalk2 and not loose then mWalk2, rWalk2 = tryMatch(f.id, f.size, walk2Data, true) end
+        if not (mIdle or mWalk1 or mWalk2) then return false end
+        knownProps[f.prop] = true
+        table.insert(cached, {
+            prop       = f.prop,
+            parts      = collectParts(f.prop),
+            origColors = nil,
+            remote     = f.remote,
+            idle       = mIdle  and (idleBase  * mIdle),
+            walk1      = mWalk1 and (walk1Base * mWalk1),
+            walk2      = mWalk2 and (walk2Base * mWalk2),
+            rawIdle    = rIdle,
+            rawWalk1   = rWalk1,
+            rawWalk2   = rWalk2,
+            current    = nil,
+            lastSent   = nil,
+            busy       = false,
+        })
+        return true
+    end
+
+    local added = false
+    -- รอบ 1: id + ขนาดตรงเป๊ะ
+    for _, f in ipairs(fresh) do
+        f.done = add(f, false)
+        if f.done then added = true end
+    end
+    -- รอบ 2: id ตรง ขนาดไม่ตรง -> ใช้ช่องที่ขนาดใกล้สุด (ดีกว่าให้มันนิ่งเฉย)
+    for _, f in ipairs(fresh) do
+        if not f.done then
+            if add(f, true) then
+                added = true
+            elseif not warned[f.prop] then
+                warned[f.prop] = true
+                warn(("[Tarantula] prop ไม่มีในข้อมูล (เลยไม่ขยับ): %s ขนาด %s"):format(tostring(f.id), tostring(f.size)))
+            end
+        end
+    end
+    return added
+end
+
+scanProps()
+
+-- ============================================================
+-- STATE & CONFIG
+-- ============================================================
+local smoothAnchor = nil
+local FOLLOW_SPEED = 10
+local ROTATE_SPEED = 8
+
+local walkBlend  = 0
+local sineTime   = 0
+local SINE_SPEED = 1.0
+local BLEND_IN   = 4
+local BLEND_OUT  = 2.5
+
+local lastSendTick = 0
+local SEND_RATE    = 1 / 60
+local BATCH_SIZE   = 30
+local nextSendIdx  = 1
+
+local POS_THRESHOLD = 0.03   -- naikkan ke 0.05 kalau masih berat di HP
+local ROT_THRESHOLD = 0.9995
+
+local LERP_SPEED = 18        -- ganti ke 12 kalau mau lebih lembut
+
+-- Brutal mode
+local BRUTAL_SPEED        = 45   -- default Roblox 16
+local BRUTAL_JUMP_POWER   = 68   -- default 50 (sedikit lebih tinggi)
+local BRUTAL_JUMP_HEIGHT  = 10   -- default 7.2 (kalau game pakai JumpHeight)
+local BRUTAL_ANIM_MULT    = 1.6  -- animasi kaki naga ikut lebih cepat
+local origStats = nil
+
+local function applyBrutal(hum)
+    if not origStats then
+        origStats = {
+            speed      = hum.WalkSpeed,
+            jumpPower  = hum.JumpPower,
+            jumpHeight = hum.JumpHeight,
+        }
+    end
+    if hum.WalkSpeed ~= BRUTAL_SPEED then hum.WalkSpeed = BRUTAL_SPEED end
+    if hum.UseJumpPower then
+        if hum.JumpPower ~= BRUTAL_JUMP_POWER then hum.JumpPower = BRUTAL_JUMP_POWER end
+    else
+        if hum.JumpHeight ~= BRUTAL_JUMP_HEIGHT then hum.JumpHeight = BRUTAL_JUMP_HEIGHT end
+    end
+end
+
+local function restoreBrutal(hum)
+    if origStats and hum then
+        hum.WalkSpeed  = origStats.speed
+        hum.JumpPower  = origStats.jumpPower
+        hum.JumpHeight = origStats.jumpHeight
+    end
+    origStats = nil
+end
+
+-- Kamuflase: warna prop ngikut warna di bawah player
+local CAMO_RATE   = 1 / 15
+local CAMO_LERP   = 0.25
+local camoColor   = nil
+local camoApplied = nil
+local camoActive  = false
+local lastCamoTick = 0
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function getGroundColor(character, rootPart)
+    local ignore = { character }
+    for _, item in ipairs(cached) do
+        table.insert(ignore, item.prop)
+    end
+    rayParams.FilterDescendantsInstances = ignore
+    local res = workspace:Raycast(rootPart.Position, Vector3.new(0, -25, 0), rayParams)
+    if not res then return nil end
+    local inst = res.Instance
+    if inst:IsA("Terrain") then
+        return workspace.Terrain:GetMaterialColor(res.Material)
+    elseif inst:IsA("BasePart") then
+        return inst.Color
+    end
+    return nil
+end
+
+local function applyCamo(color)
+    for _, item in ipairs(cached) do
+        if not item.origColors then
+            item.origColors = {}
+            for _, p in ipairs(item.parts) do
+                item.origColors[p] = p.Color
+            end
+        end
+        for _, p in ipairs(item.parts) do
+            p.Color = color
+        end
+    end
+end
+
+local function restoreCamo()
+    for _, item in ipairs(cached) do
+        if item.origColors then
+            for p, c in pairs(item.origColors) do
+                if p.Parent then p.Color = c end
+            end
+            item.origColors = nil
+        end
+    end
+    camoColor, camoApplied = nil, nil
+end
+
+-- ============================================================
+-- NOCLIP
+-- ============================================================
+local noclipConn
+noclipConn = RunService.Stepped:Connect(function()
+    if not scriptRunning then
+        noclipConn:Disconnect()
+        return
+    end
+    if not noclipOn then return end
+    local ch = player.Character
+    if not ch then return end
+    for _, p in ipairs(ch:GetDescendants()) do
+        if p:IsA("BasePart") and p.CanCollide then
+            p.CanCollide = false
+        end
+    end
+end)
+
+-- ============================================================
+-- HIDE ALL
+-- ============================================================
+local function hideAllProps()
+    local hideCF = CFrame.new(0, -10000, 0)
+    for _, item in ipairs(cached) do
+        item.current  = hideCF
+        item.lastSent = hideCF
+        if item.remote and item.remote.Parent then
+            task.spawn(function()
+                pcall(item.remote.InvokeServer, item.remote, hideCF)
+            end)
+        end
+    end
+end
+
+local lastMode = nil
+local lastScanTick = 0
+
+-- ============================================================
+-- MAIN HEARTBEAT
+-- ============================================================
+local heartbeatConn
+heartbeatConn = RunService.Heartbeat:Connect(function(dt)
+    if not scriptRunning then
+        restoreCamo()
+        local c = player.Character
+        restoreBrutal(c and c:FindFirstChild("Humanoid"))
+        heartbeatConn:Disconnect()
+        return
+    end
+
+    -- scan prop baru/hilang tiap 0.2 detik (prop yang baru dipasang langsung ikut)
+    local scanT = tick()
+    if scanT - lastScanTick > 0.2 then
+        lastScanTick = scanT
+        local added = scanProps()
+        if added and camoActive and camoColor then applyCamo(camoColor) end
+    end
+
+    local character = player.Character
+    local rootPart  = character and character:FindFirstChild("HumanoidRootPart")
+    local hum       = character and character:FindFirstChild("Humanoid")
+    if not rootPart or not hum then return end
+
+    -- BRUTAL MODE: lari kencang + lompat sedikit lebih tinggi
+    if brutalOn then
+        applyBrutal(hum)
+    elseif origStats then
+        restoreBrutal(hum)
+    end
+
+    -- KAMUFLASE: warna prop ngikut warna permukaan di bawah player
+    if camoOn then
+        camoActive = true
+        local t = tick()
+        if t - lastCamoTick >= CAMO_RATE then
+            lastCamoTick = t
+            local g = getGroundColor(character, rootPart)
+            if g then
+                camoColor = camoColor and camoColor:Lerp(g, CAMO_LERP) or g
+                local changed = not camoApplied
+                    or math.abs(camoColor.R - camoApplied.R)
+                     + math.abs(camoColor.G - camoApplied.G)
+                     + math.abs(camoColor.B - camoApplied.B) > 0.004
+                if changed then
+                    camoApplied = camoColor
+                    applyCamo(camoColor)
+                end
+            end
+        end
+    elseif camoActive then
+        restoreCamo()
+        camoActive = false
+    end
+
+    if not isOn then
+        if lastMode ~= "off" then
+            hideAllProps()
+            lastMode     = "off"
+            smoothAnchor = nil
+            for _, item in ipairs(cached) do item.current = nil end
+        end
+        return
+    end
+
+    if lastMode ~= "on" then
+        for _, item in ipairs(cached) do item.lastSent = nil end
+    end
+    lastMode = "on"
+
+    -- STEP 1: smooth follow player
+    local targetAnchor = rootPart.CFrame
+
+    if not smoothAnchor then
+        smoothAnchor = targetAnchor
+    else
+        local posAlpha = 1 - math.exp(-FOLLOW_SPEED * dt)
+        local rotAlpha = 1 - math.exp(-ROTATE_SPEED * dt)
+
+        local newPos = smoothAnchor.Position:Lerp(targetAnchor.Position, posAlpha)
+
+        local currentLook = smoothAnchor.LookVector
+        local targetLook  = targetAnchor.LookVector
+        local flatCurrent = Vector3.new(currentLook.X, 0, currentLook.Z)
+        local flatTarget  = Vector3.new(targetLook.X,  0, targetLook.Z)
+
+        local blendedLook
+        if flatCurrent.Magnitude > 0.01 and flatTarget.Magnitude > 0.01 then
+            local fromCF = CFrame.lookAt(Vector3.zero, flatCurrent.Unit)
+            local toCF   = CFrame.lookAt(Vector3.zero, flatTarget.Unit)
+            blendedLook  = fromCF:Lerp(toCF, rotAlpha).LookVector
+        else
+            blendedLook = flatTarget.Magnitude > 0.01 and flatTarget.Unit or currentLook
+        end
+
+        smoothAnchor = CFrame.lookAt(newPos, newPos + blendedLook)
+    end
+
+    -- STEP 2: smooth walk blend via sine kontinyu
+    local moving = hum.MoveDirection.Magnitude > 0.1
+
+    if moving then
+        walkBlend = walkBlend + (1 - walkBlend) * (1 - math.exp(-BLEND_IN * dt))
+        sineTime  = sineTime + dt * (brutalOn and BRUTAL_ANIM_MULT or 1)
+    else
+        walkBlend = walkBlend + (0 - walkBlend) * (1 - math.exp(-BLEND_OUT * dt))
+        sineTime  = sineTime + dt * 0.1
+    end
+    walkBlend = math.clamp(walkBlend, 0, 1)
+
+    local sineVal    = (math.sin(sineTime * math.pi * 2 * SINE_SPEED) + 1) * 0.5
+    local finalBlend = sineVal * walkBlend
+
+    -- STEP 3: hitung target tiap prop + lerp
+    local alphaProps = 1 - math.exp(-LERP_SPEED * dt)
+
+    for _, item in ipairs(cached) do
+        local i, w1, w2 = item.idle, item.walk1, item.walk2
+        i = i or w1 or w2
+        if i then
+            local pose = i
+            if w1 and w2 and walkBlend > 0.001 then
+                pose = i:Lerp(w1:Lerp(w2, finalBlend), walkBlend)
+            end
+            local target = smoothAnchor * pose
+            item.current = item.current and item.current:Lerp(target, alphaProps) or target
+        end
+    end
+
+    -- STEP 4: kirim hanya yang berubah, tanpa antrean menumpuk
+    local now = tick()
+    if now - lastSendTick >= SEND_RATE then
+        lastSendTick = now
+        local total = #cached
+        if total == 0 then return end
+
+        if nextSendIdx > total then nextSendIdx = 1 end
+        local sent, checked = 0, 0
+        while sent < BATCH_SIZE and checked < total do
+            checked += 1
+            local item = cached[nextSendIdx]
+            nextSendIdx = (nextSendIdx % total) + 1
+
+            local cur = item.current
+            if cur and not item.busy and item.remote.Parent then
+                local last = item.lastSent
+                local changed = not last
+                    or (cur.Position - last.Position).Magnitude > POS_THRESHOLD
+                    or cur.LookVector:Dot(last.LookVector) < ROT_THRESHOLD
+                if changed then
+                    item.busySeq = (item.busySeq or 0) + 1
+                    local seq = item.busySeq
+                    item.busy, item.lastSent = true, cur
+                    sent += 1
+                    task.spawn(function()
+                        pcall(item.remote.InvokeServer, item.remote, cur)
+                        if item.busySeq == seq then item.busy = false end
+                    end)
+                    task.delay(0.25, function()
+                        if item.busySeq == seq then item.busy = false end
+                    end)
+                end
+            end
+        end
+    end
+end)
